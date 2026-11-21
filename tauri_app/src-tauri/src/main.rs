@@ -510,45 +510,50 @@ fn lookup_word(
 }
 
 #[tauri::command]
-fn lookup_word_ai(
-    state: State<'_, Mutex<AppState>>,
-    ai: State<'_, Mutex<AiWorkerState>>,
+async fn lookup_word_ai(
+    app: tauri::AppHandle,
     word: String,
     line_text: String,
 ) -> String {
-    let ai_mode = state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .settings
-        .ai_mode
-        .clone();
-    if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
-        return String::new();
-    }
-    let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());
-    {
-        let st = ai.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = st.cache.get(&key) {
-            return cached.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let ai_mode = state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .ai_mode
+            .clone();
+        if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
+            return String::new();
         }
-    }
-    let req = serde_json::json!({
-        "cmd": "hover",
-        "word": word,
-        "line": line_text,
-    });
-    let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(resp) = st.call_json(&req) {
-        if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
-            let trimmed = ctx_txt.trim().to_string();
-            if !trimmed.is_empty() {
-                st.cache.insert(key, trimmed.clone());
-                st.save_cache();
-                return trimmed;
+        let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());
+        {
+            let st = ai.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = st.cache.get(&key) {
+                return cached.clone();
             }
         }
-    }
-    String::new()
+        let req = serde_json::json!({
+            "cmd": "hover",
+            "word": word,
+            "line": line_text,
+        });
+        let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(resp) = st.call_json(&req) {
+            if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
+                let trimmed = ctx_txt.trim().to_string();
+                if !trimmed.is_empty() {
+                    st.cache.insert(key, trimmed.clone());
+                    st.save_cache();
+                    return trimmed;
+                }
+            }
+        }
+        String::new()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -607,54 +612,62 @@ struct OnboardReply {
 }
 
 #[tauri::command]
-fn onboard_recommend(
-    state: State<'_, Mutex<AppState>>,
-    ai: State<'_, Mutex<AiWorkerState>>,
+async fn onboard_recommend(
+    app: tauri::AppHandle,
     level: String,
     style: String,
 ) -> OnboardReply {
-    let suggested_queries: Vec<String> = match (level.as_str(), style.as_str()) {
-        ("5.5", "folk") => vec!["Taylor Swift Love Story".into(), "Ed Sheeran Photograph".into()],
-        ("5.5", _) => vec!["Bruno Mars Count on Me".into(), "Ed Sheeran Perfect".into()],
-        ("7.5", "rock") => vec!["Coldplay Viva La Vida".into(), "Imagine Dragons Believer".into()],
-        ("7.5", _) => vec!["Adele Rolling in the Deep".into(), "Hozier Take Me to Church".into()],
-        (_, "rock") => vec!["Coldplay Yellow".into(), "OneRepublic Counting Stars".into()],
-        (_, "folk") => vec!["Vance Joy Riptide".into(), "Passenger Let Her Go".into()],
-        (_, "chill") => vec!["Lauv I Like Me Better".into(), "Billie Eilish Ocean Eyes".into()],
-        _ => vec!["Adele Someone Like You".into(), "Charlie Puth See You Again".into()],
-    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let suggested_queries: Vec<String> = match (level.as_str(), style.as_str()) {
+            ("5.5", "folk") => vec!["Taylor Swift Love Story".into(), "Ed Sheeran Photograph".into()],
+            ("5.5", _) => vec!["Bruno Mars Count on Me".into(), "Ed Sheeran Perfect".into()],
+            ("7.5", "rock") => vec!["Coldplay Viva La Vida".into(), "Imagine Dragons Believer".into()],
+            ("7.5", _) => vec!["Adele Rolling in the Deep".into(), "Hozier Take Me to Church".into()],
+            (_, "rock") => vec!["Coldplay Yellow".into(), "OneRepublic Counting Stars".into()],
+            (_, "folk") => vec!["Vance Joy Riptide".into(), "Passenger Let Her Go".into()],
+            (_, "chill") => vec!["Lauv I Like Me Better".into(), "Billie Eilish Ocean Eyes".into()],
+            _ => vec!["Adele Someone Like You".into(), "Charlie Puth See You Again".into()],
+        };
 
-    let ai_mode = state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .settings
-        .ai_mode
-        .clone();
-    if ai_mode != "off" {
-        let req = serde_json::json!({
-            "cmd": "onboard",
-            "level": level,
-            "style": style,
-        });
-        if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
-            if let Some(msg) = resp.get("reply").and_then(|v| v.as_str()) {
-                if !msg.trim().is_empty() {
-                    return OnboardReply {
-                        message: format!("🤖 Singo：{}\n点击下方歌曲即可直接搜索入库：", msg.trim()),
-                        suggested_queries,
-                    };
+        let ai_mode = state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .ai_mode
+            .clone();
+        if ai_mode != "off" {
+            let req = serde_json::json!({
+                "cmd": "onboard",
+                "level": level,
+                "style": style,
+            });
+            if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
+                if let Some(msg) = resp.get("reply").and_then(|v| v.as_str()) {
+                    if !msg.trim().is_empty() {
+                        return OnboardReply {
+                            message: format!("🤖 Singo：{}\n点击下方歌曲即可直接搜索入库：", msg.trim()),
+                            suggested_queries,
+                        };
+                    }
                 }
             }
         }
-    }
 
-    OnboardReply {
-        message: format!(
-            "🎵 Singo 已按你的「雅思 {} · {}」偏好挑好起步歌单，点击下方按钮即可搜歌入库：",
-            level, style
-        ),
-        suggested_queries,
-    }
+        OnboardReply {
+            message: format!(
+                "🎵 Singo 已按你的「雅思 {} · {}」偏好挑好起步歌单，点击下方按钮即可搜歌入库：",
+                level, style
+            ),
+            suggested_queries,
+        }
+    })
+    .await
+    .unwrap_or(OnboardReply {
+        message: "🎵 Singo 为你准备了起步歌单：".into(),
+        suggested_queries: vec!["Adele Someone Like You".into(), "Ed Sheeran Perfect".into()],
+    })
 }
 
 #[tauri::command]
@@ -688,12 +701,94 @@ fn open_chat_tab(app: tauri::AppHandle) {
     let _ = app.emit("switch-card-tab", "chat");
 }
 
+fn run_ingest_helper(
+    app: &tauri::AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    query: &str,
+) -> BotReply {
+    let (base_dir, use_ai) = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.base_dir.clone(), st.settings.ai_mode != "off")
+    };
+    let script = base_dir.join("backend").join("cli_ingest.py");
+    let mut cmd_proc = Command::new("python");
+    cmd_proc.arg(&script);
+    if !use_ai {
+        cmd_proc.arg("--no-ai");
+    }
+    cmd_proc.arg(query).creation_flags(0x08000000);
+    let output = cmd_proc.output();
+    match output {
+        Ok(out) => {
+            let s = String::from_utf8_lossy(&out.stdout).to_string();
+            let last = s.lines().last().unwrap_or("").trim();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(last) {
+                if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                    let artist = v.get("artist").and_then(|a| a.as_str()).unwrap_or("").to_string();
+                    let id = v.get("song_id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.songs = load_songs(&st.media_dir);
+                    let new_idx = st.songs.iter().position(|x| x.id == id);
+                    if let Some(i) = new_idx {
+                        st.load_song_inner(i, true);
+                    }
+                    let snap = st.snapshot(is_lyrics_visible(app));
+                    drop(st);
+                    let _ = app.emit("songs-updated", ());
+                    let _ = app.emit("state-changed", snap);
+                    BotReply {
+                        reply: format!("✅ 已入库并开始播放：《{}》— {}", title, artist),
+                        action_song_idx: new_idx,
+                        songs_updated: true,
+                    }
+                } else {
+                    let err = v.get("error").and_then(|e| e.as_str()).unwrap_or("入库失败");
+                    BotReply {
+                        reply: format!("❌ 搜歌失败：{}", err),
+                        action_song_idx: None,
+                        songs_updated: false,
+                    }
+                }
+            } else {
+                BotReply {
+                    reply: format!("❌ 搜歌脚本返回异常：{}", last),
+                    action_song_idx: None,
+                    songs_updated: false,
+                }
+            }
+        }
+        Err(e) => BotReply {
+            reply: format!("❌ 无法启动搜歌助手：{}", e),
+            action_song_idx: None,
+            songs_updated: false,
+        },
+    }
+}
+
 #[tauri::command]
-fn bot_command(
+async fn bot_command(
     app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
-    ai: State<'_, Mutex<AiWorkerState>>,
     cmd: String,
+) -> BotReply {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        bot_command_sync(&app, &state, &ai, &cmd)
+    })
+    .await
+    .unwrap_or(BotReply {
+        reply: "❌ 后台处理异常，请重试。".into(),
+        action_song_idx: None,
+        songs_updated: false,
+    })
+}
+
+fn bot_command_sync(
+    app: &tauri::AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    ai: &State<'_, Mutex<AiWorkerState>>,
+    cmd: &str,
 ) -> BotReply {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -710,61 +805,7 @@ fn bot_command(
             .trim_start_matches("search ")
             .trim()
             .to_string();
-        let (base_dir, use_ai) = {
-            let st = state.lock().unwrap_or_else(|e| e.into_inner());
-            (st.base_dir.clone(), st.settings.ai_mode != "off")
-        };
-        let script = base_dir.join("backend").join("cli_ingest.py");
-        let mut cmd_proc = Command::new("python");
-        cmd_proc.arg(&script);
-        if !use_ai {
-            cmd_proc.arg("--no-ai");
-        }
-        cmd_proc.arg(&query).creation_flags(0x08000000);
-        let output = cmd_proc.output();
-        return match output {
-            Ok(out) => {
-                let s = String::from_utf8_lossy(&out.stdout).to_string();
-                let last = s.lines().last().unwrap_or("").trim();
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(last) {
-                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-                        let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                        let artist = v.get("artist").and_then(|a| a.as_str()).unwrap_or("").to_string();
-                        let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
-                        let mut st = state.lock().unwrap();
-                        st.songs = load_songs(&st.media_dir);
-                        let new_idx = st.songs.iter().position(|x| x.id == id);
-                        if let Some(i) = new_idx {
-                            st.load_song_inner(i, true);
-                        }
-                        let _ = app.emit("songs-updated", ());
-                        BotReply {
-                            reply: format!("✅ 已入库并开始播放：《{}》— {}", title, artist),
-                            action_song_idx: new_idx,
-                            songs_updated: true,
-                        }
-                    } else {
-                        let err = v.get("error").and_then(|e| e.as_str()).unwrap_or("入库失败");
-                        BotReply {
-                            reply: format!("❌ 搜歌失败：{}", err),
-                            action_song_idx: None,
-                            songs_updated: false,
-                        }
-                    }
-                } else {
-                    BotReply {
-                        reply: format!("❌ 搜歌脚本返回异常：{}", last),
-                        action_song_idx: None,
-                        songs_updated: false,
-                    }
-                }
-            }
-            Err(e) => BotReply {
-                reply: format!("❌ 无法启动搜歌助手：{}", e),
-                action_song_idx: None,
-                songs_updated: false,
-            },
-        };
+        return run_ingest_helper(app, state, &query);
     }
 
     let mut st = state.lock().unwrap();
@@ -798,14 +839,8 @@ fn bot_command(
         return BotReply { reply: format!("✅ 播放模式已切换为：{}", trimmed), action_song_idx: None, songs_updated: false };
     }
 
-    if trimmed.contains("推荐") {
-        let target = if trimmed.contains("7") {
-            "7.5"
-        } else if trimmed.contains("6") {
-            "6.5"
-        } else {
-            ""
-        };
+    if trimmed == "推荐" {
+        let target = "";
         if let Some((rec, reason)) = recommend_song(&st.songs, &st.log, target) {
             let rec_id = rec.id.clone();
             let title = rec.title.clone();
@@ -914,9 +949,24 @@ fn bot_command(
         "line": line_text,
     });
     if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
-        if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()) {
+        let ai_reply = resp.get("reply").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let search_q = resp.get("search_query").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if !search_q.is_empty() {
+            let ingest_res = run_ingest_helper(app, state, &search_q);
+            let combined = if ai_reply.is_empty() {
+                ingest_res.reply
+            } else {
+                format!("{}\n\n{}", ai_reply, ingest_res.reply)
+            };
             return BotReply {
-                reply: reply.to_string(),
+                reply: combined,
+                action_song_idx: ingest_res.action_song_idx,
+                songs_updated: ingest_res.songs_updated,
+            };
+        }
+        if !ai_reply.is_empty() {
+            return BotReply {
+                reply: ai_reply,
                 action_song_idx: None,
                 songs_updated: false,
             };
@@ -1079,6 +1129,27 @@ fn main() {
                 let _ = bot_win.show();
                 let _ = bot_win.set_focus();
             }
+
+            // Pre-warm local AI worker in background if enabled (zero UI blocking)
+            let app_warm = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let mode = app_warm
+                    .state::<Mutex<AppState>>()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .settings
+                    .ai_mode
+                    .clone();
+                if mode != "off" {
+                    let req = serde_json::json!({ "cmd": "ping" });
+                    let _ = app_warm
+                        .state::<Mutex<AiWorkerState>>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .call_json(&req);
+                }
+            });
 
             Ok(())
         })

@@ -20,12 +20,14 @@ def ensure_model():
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     _device = "cuda" if torch.cuda.is_available() else "cpu"
+    if _device == "cpu":
+        torch.set_num_threads(min(6, os.cpu_count() or 4))
     dtype = torch.float16 if _device == "cuda" else torch.float32
     _tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
     _model = AutoModelForCausalLM.from_pretrained(
         MODEL_DIR,
         local_files_only=True,
-        torch_dtype=dtype,
+        dtype=dtype,
         low_cpu_mem_usage=True,
     ).to(_device)
     _model.eval()
@@ -64,13 +66,35 @@ def handle_hover(req: dict) -> dict:
 
 
 def handle_chat(req: dict) -> dict:
+    import re
     query = req.get("query", "")
     song = req.get("song", "")
     line = req.get("line", "")
-    sys_p = "你是 SingLingo 的内置英语歌词伴学助手，自称 Singo。回答简洁准确、用中文。"
+    want_song = any(k in query.lower() for k in ("搜", "找", "听", "下载", "推荐", "来一首", "play", "search", "recommend"))
+    if want_song:
+        sys_p = (
+            "你是 SingLingo 的伴学助手 Singo。如果用户想找歌、听歌、下载或推荐歌曲，"
+            "请在回复最后单独附带一行格式：[SEARCH: 歌手 - 英文歌名]（只写一首最匹配的英文歌）。用中文简短回复。"
+        )
+    else:
+        sys_p = "你是 SingLingo 的内置英语歌词伴学助手，自称 Singo。回答简洁准确、用中文。"
     usr_p = f"当前歌曲：{song}\n当前歌词：{line}\n用户问题：{query}"
     reply = generate_reply(sys_p, usr_p, max_new_tokens=140)
-    return {"ok": bool(reply), "reply": reply or "Singo 正在加载模型，请稍后再试。"}
+    search_query = ""
+    if want_song and reply:
+        m = re.search(r"\[SEARCH:\s*([^\]]+)\]", reply, flags=re.I)
+        if m:
+            search_query = m.group(1).strip()
+            reply = re.sub(r"\[SEARCH:[^\]]+\]", "", reply, flags=re.I).strip()
+        else:
+            q_m = re.search(r'["“《]([A-Za-z0-9\s\'\-]+)["”》]', reply)
+            if q_m:
+                search_query = q_m.group(1).strip()
+    return {
+        "ok": bool(reply),
+        "reply": reply or "Singo 正在加载模型，请稍后再试。",
+        "search_query": search_query,
+    }
 
 
 def handle_onboard_recommend(req: dict) -> dict:

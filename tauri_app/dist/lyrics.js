@@ -66,13 +66,22 @@ async function sendBotCmd(cmd) {
   const text = cmd.trim();
   if (!text) return;
   appendMsg(text, true);
-  const res = await invoke("bot_command", { cmd: text });
-  appendMsg(res.reply, false);
-  if (res.songs_updated) {
-    songs = await invoke("get_songs");
-    populateSongSelect();
+  const waitMsg = document.createElement("div");
+  waitMsg.className = "msg bot";
+  waitMsg.textContent = "⏳ Singo 正在处理（若含搜歌需数秒）…";
+  chatMsgs.appendChild(waitMsg);
+  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+  try {
+    const res = await invoke("bot_command", { cmd: text });
+    waitMsg.textContent = res.reply;
+    if (res.songs_updated) {
+      songs = await invoke("get_songs");
+      populateSongSelect();
+    }
+    applyState(await invoke("get_state"));
+  } catch (err) {
+    waitMsg.textContent = "❌ 请求异常，请确认 Python 环境或设置。";
   }
-  applyState(await invoke("get_state"));
 }
 
 document.querySelectorAll(".chip").forEach((c) => {
