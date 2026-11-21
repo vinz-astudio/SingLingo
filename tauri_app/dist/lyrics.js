@@ -36,6 +36,19 @@ const curTime = document.getElementById("curTime");
 const totTime = document.getElementById("totTime");
 const scrubBar = document.getElementById("scrubBar");
 const tooltip = document.getElementById("wordTooltip");
+const btnSend = document.getElementById("btnSend");
+const clearChat = document.getElementById("clearChat");
+const chatStorageKey = "singlingo.chat.v1";
+let chatBusy = false;
+let chatHistory = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(chatStorageKey) || "[]");
+  if (Array.isArray(saved)) {
+    chatHistory = saved.filter((turn) => typeof turn?.question === "string" && typeof turn.answer === "string").slice(-40);
+  }
+} catch {
+  // The session can still use chat when storage is unavailable.
+}
 
 function setTab(tab) {
   activeTab = tab;
@@ -54,53 +67,95 @@ tabLyrics.addEventListener("click", () => setTab("lyrics"));
 tabChat.addEventListener("click", () => setTab("chat"));
 tabSettings.addEventListener("click", () => setTab("settings"));
 
-function appendMsg(text, isUser) {
+function appendMsg(text, isUser, queries = []) {
   const div = document.createElement("div");
   div.className = `msg ${isUser ? "user" : "bot"}`;
   div.textContent = text;
+  addSearchButtons(div, queries);
   chatMsgs.appendChild(div);
   chatMsgs.scrollTop = chatMsgs.scrollHeight;
+  return div;
+}
+
+function addSearchButtons(message, queries) {
+  if (!Array.isArray(queries) || !queries.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "chip-row";
+  for (const query of queries) {
+    if (typeof query !== "string") continue;
+    const button = document.createElement("button");
+    button.className = "chip";
+    button.textContent = `搜 ${query}`;
+    button.addEventListener("click", () => sendBotCmd(`搜 ${query}`));
+    wrap.appendChild(button);
+  }
+  message.appendChild(wrap);
+}
+
+for (const turn of chatHistory) {
+  appendMsg(turn.question, true);
+  appendMsg(turn.answer, false, turn.queries);
+}
+
+clearChat.addEventListener("click", () => {
+  if (!chatHistory.length || !window.confirm("清空本机对话记录？")) return;
+  try {
+    localStorage.removeItem(chatStorageKey);
+  } catch {
+    appendMsg("无法清空本机保存的对话。请重试。", false);
+    return;
+  }
+  chatHistory = [];
+  chatMsgs.replaceChildren();
+  appendMsg("对话记录已清空。", false);
+});
+
+function submitChatInput() {
+  if (chatBusy) return;
+  const text = chatInput.value;
+  chatInput.value = "";
+  sendBotCmd(text);
 }
 
 async function sendBotCmd(cmd) {
   const text = cmd.trim();
-  if (!text) return;
+  if (!text || chatBusy) return;
+  chatBusy = true;
+  btnSend.disabled = true;
+  clearChat.disabled = true;
   appendMsg(text, true);
-  const waitMsg = document.createElement("div");
-  waitMsg.className = "msg bot";
-  waitMsg.textContent = "⏳ Singo 正在处理（若含搜歌需数秒）…";
-  chatMsgs.appendChild(waitMsg);
-  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+  const waitMsg = appendMsg("Singo 正在处理…", false);
   try {
-    const res = await invoke("bot_command", { cmd: text });
+    const history = chatHistory.slice(-4).map(({ question, answer }) => ({ question, answer }));
+    const res = await invoke("bot_command", { cmd: text, history });
     waitMsg.textContent = res.reply;
-    if (res.songs_updated) {
-      songs = await invoke("get_songs");
-      populateSongSelect();
+    addSearchButtons(waitMsg, res.suggested_queries);
+    chatHistory = [...chatHistory, { question: text, answer: res.reply, queries: res.suggested_queries }].slice(-40);
+    try {
+      localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory));
+    } catch {
+      // Keep the conversation available in this session.
     }
-    applyState(await invoke("get_state"));
   } catch (err) {
     waitMsg.textContent = "❌ 请求异常，请确认 Python 环境或设置。";
+  } finally {
+    chatBusy = false;
+    btnSend.disabled = false;
+    clearChat.disabled = false;
   }
 }
 
 document.querySelectorAll(".chip").forEach((c) => {
   c.addEventListener("click", () => sendBotCmd(c.dataset.cmd));
 });
-document.getElementById("btnSend").addEventListener("click", () => {
-  const txt = chatInput.value;
-  chatInput.value = "";
-  sendBotCmd(txt);
-});
+btnSend.addEventListener("click", submitChatInput);
 chatInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    const txt = chatInput.value;
-    chatInput.value = "";
-    sendBotCmd(txt);
-  }
+  if (e.key === "Enter" && !e.isComposing) submitChatInput();
 });
 
 const setQuizEnabled = document.getElementById("setQuizEnabled");
+const studyLevel = document.getElementById("studyLevel");
+const studyStyle = document.getElementById("studyStyle");
 const quizBox = document.getElementById("quizBox");
 const quizWord = document.getElementById("quizWord");
 const quizMeta = document.getElementById("quizMeta");
@@ -113,6 +168,10 @@ async function loadSettingsIntoUi() {
   const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
   currentAiMode = s.ai_mode || "essential";
   setQuizEnabled.checked = s.quiz_enabled !== false;
+  studyLevel.value = s.study_level || "";
+  studyStyle.value = s.study_style || "";
+  document.getElementById("obLevel").value = s.study_level || "B1";
+  document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
     r.checked = r.value === currentAiMode;
     r.closest(".set-card")?.classList.toggle("selected", r.checked);
@@ -128,6 +187,8 @@ async function persistSettings() {
   await invoke("save_settings", {
     aiMode: currentAiMode,
     quizEnabled: setQuizEnabled.checked,
+    studyLevel: studyLevel.value,
+    studyStyle: studyStyle.value,
   }).catch(() => {});
 }
 
@@ -135,6 +196,8 @@ document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
   r.addEventListener("change", persistSettings);
 });
 setQuizEnabled.addEventListener("change", persistSettings);
+studyLevel.addEventListener("change", persistSettings);
+studyStyle.addEventListener("change", persistSettings);
 
 function showQuiz(q) {
   if (!q || quizVisible) return;
@@ -307,7 +370,7 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       }
 
       if (tok.kind !== "onomatopoeia" && line.raw_text) {
-        if (currentAiMode === "always") {
+        if (currentAiMode === "always" && !res.phrase_match) {
           if (!res.context_note) {
             tipContext.textContent = "🤖 Singo 正在按当前歌词句意解析…";
             tipContext.style.display = "block";
@@ -499,31 +562,15 @@ btnObGo.addEventListener("click", async () => {
   const level = document.getElementById("obLevel").value;
   const style = document.getElementById("obStyle").value;
   btnObGo.disabled = true;
-  btnObGo.textContent = "Singo 正在思考推荐...";
-  const res = await invoke("onboard_recommend", { level, style }).catch(() => ({
-    message: "🎵 Singo 为你推荐以下起步曲目，点击即可搜歌入库：",
-    suggested_queries: ["Adele Someone Like You", "Ed Sheeran Perfect"],
-  }));
-  btnObGo.disabled = false;
-  btnObGo.textContent = "✨ 让 Singo 为我推荐并搜歌";
-  onboardBox.style.display = "none";
-
-  const div = document.createElement("div");
-  div.className = "msg bot";
-  div.textContent = res.message;
-  const btnWrap = document.createElement("div");
-  btnWrap.className = "chip-row";
-  btnWrap.style.marginTop = "6px";
-  (res.suggested_queries || []).forEach((q) => {
-    const b = document.createElement("button");
-    b.className = "chip";
-    b.textContent = `🚀 搜 ${q}`;
-    b.addEventListener("click", () => sendBotCmd(`搜 ${q}`));
-    btnWrap.appendChild(b);
-  });
-  div.appendChild(btnWrap);
-  chatMsgs.appendChild(div);
-  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+  try {
+    const res = await invoke("onboard_recommend", { level, style });
+    appendMsg(res.message, false, res.suggested_queries);
+    onboardBox.style.display = "none";
+  } catch {
+    appendMsg("暂时无法推荐起步歌曲。请重试。", false);
+  } finally {
+    btnObGo.disabled = false;
+  }
 });
 
 async function init() {
@@ -531,7 +578,7 @@ async function init() {
   songs = await invoke("get_songs");
   populateSongSelect();
   applyState(await invoke("get_state"));
-  if (songs.length === 0) {
+  if (songs.length === 0 && !studyLevel.value) {
     setTab("chat");
     onboardBox.style.display = "flex";
   }

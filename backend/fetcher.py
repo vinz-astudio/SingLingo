@@ -12,11 +12,13 @@ class MediaFetcher:
         self.media_dir = media_dir
         os.makedirs(self.media_dir, exist_ok=True)
 
-    def search_lyrics(self, query):
+    def search_lyrics(self, query, *, artist=None, title=None):
         """Search tracks with lyrics on LRCLIB."""
-        enc_query = urllib.parse.quote(query)
-        url = f"{LRCLIB_SEARCH_URL}?q={enc_query}"
-        req = urllib.request.Request(url, headers={"User-Agent": "SongEnglish/1.0"})
+        params = {"artist_name": artist, "track_name": title} if artist and title else {"q": query}
+        url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "SingLingo/1.0 (https://github.com/vinz-astudio/SingLingo)"
+        })
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))

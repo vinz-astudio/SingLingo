@@ -34,7 +34,7 @@
           <input type="radio" name="aiModeRadio" value="essential" checked />
           <div class="set-card-body">
             <div class="set-card-title">⚡ 按需轻量（推荐）</div>
-            <div class="set-card-desc">平时悬停查词走 0ms 词典与多词短语；仅在「搜歌校对 / Singo 对话 / 新手引导」时才按需加载 AI。</div>
+            <div class="set-card-desc">先用本地词典和短语。遇到需要生成答案的对话时使用 AI。</div>
           </div>
         </label>
         <label class="set-card" data-mode="always">
@@ -55,12 +55,33 @@
 
       <div class="set-section-title">📚 学习与播放偏好</div>
       <label class="set-toggle-card">
+        <span>英语水平</span>
+        <select id="studyLevel" class="glass-select">
+          <option value="">未设置</option>
+          <option value="A2">A2</option>
+          <option value="B1">B1</option>
+          <option value="B2">B2</option>
+          <option value="C1">C1</option>
+        </select>
+      </label>
+      <label class="set-toggle-card">
+        <span>偏好曲风</span>
+        <select id="studyStyle" class="glass-select">
+          <option value="">不限</option>
+          <option value="pop">流行</option>
+          <option value="folk">民谣</option>
+          <option value="rock">摇滚</option>
+          <option value="chill">舒缓</option>
+        </select>
+      </label>
+      <label class="set-toggle-card">
         <div>
           <div class="set-card-title">📝 生词主动小考</div>
           <div class="set-card-desc">在换歌间隙或工具空闲时，抽查你悬停记录过的生词。</div>
         </div>
         <input id="setQuizEnabled" type="checkbox" checked />
       </label>
+      <button id="clearChat" class="chip" type="button">清空对话记录</button>
     </div>
 
     <!-- Proactive Vocabulary Mini-Quiz Card -->
@@ -109,7 +130,8 @@
         <button class="chip" data-cmd="推荐">✨ 推荐</button>
         <button class="chip" data-cmd="讲这句">💡 讲这句</button>
         <button class="chip" data-cmd="常查词">📖 常查词</button>
-        <button class="chip" data-cmd="随机">🔀 随机</button>
+        <button class="chip" data-cmd="学习进度">学习进度</button>
+        <button class="chip" data-cmd="随机">随机</button>
       </div>
       <div id="chatMsgs" class="chat-msgs">
         <div class="msg bot">嗨！我是 Singo（SingLingo 伴学助手）。点击上方快捷指令，或输入「搜 歌名」。</div>
@@ -121,9 +143,10 @@
         <div class="onboard-row">
           <span>当前基础</span>
           <select id="obLevel" class="glass-select">
-            <option value="5.5">四级 / 基础 (A2–B1)</option>
-            <option value="6.5" selected>六级 / 雅思 6.5 (B2–C1)</option>
-            <option value="7.5">高阶 / 雅思 7.5+ (C1)</option>
+            <option value="A2">A2</option>
+            <option value="B1" selected>B1</option>
+            <option value="B2">B2</option>
+            <option value="C1">C1</option>
           </select>
         </div>
         <div class="onboard-row">
@@ -135,10 +158,10 @@
             <option value="chill">R&B / Chill</option>
           </select>
         </div>
-        <button id="btnObGo" class="pill-btn play" style="width:100%;">✨ 让 Singo 为我推荐并搜歌</button>
+        <button id="btnObGo" class="pill-btn play" style="width:100%;">推荐起步歌曲</button>
       </div>
       <div class="chat-input-row">
-        <input id="chatInput" class="chat-input" placeholder="推荐 / 讲这句 / 搜 Adele..." />
+        <input id="chatInput" class="chat-input" maxlength="800" placeholder="推荐 / 讲这句 / 搜 Adele..." />
         <button id="btnSend" class="pill-btn play">发送</button>
         <div id="chatResizeGrip" class="resize-grip" title="拖拽调整大小">
           <svg width="10" height="10" viewBox="0 0 10 10">

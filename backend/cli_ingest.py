@@ -11,6 +11,19 @@ from fetcher import MediaFetcher
 from library_manager import LibraryManager
 
 
+def find_track(fetcher, query):
+    artist, separator, title = query.partition(" - ")
+    if not separator or not artist.strip() or not title.strip():
+        return next(iter(fetcher.search_lyrics(query)), None)
+    artist, title = artist.strip(), title.strip()
+    matches = [
+        item for item in fetcher.search_lyrics(query, artist=artist, title=title)
+        if (item.get("artist_name") or "").strip().casefold() == artist.casefold()
+        and (item.get("track_name") or "").strip().casefold() == title.casefold()
+    ]
+    return max(matches, key=lambda item: bool(item.get("synced_lyrics")), default=None)
+
+
 def main():
     if len(sys.argv) < 2:
         print(json.dumps({"ok": False, "error": "missing query"}))
@@ -20,12 +33,11 @@ def main():
     use_ai = "--no-ai" not in sys.argv[1:]
     query = " ".join(args).strip()
     fetcher = MediaFetcher(MEDIA_DIR)
-    results = fetcher.search_lyrics(query)
-    if not results:
+    item = find_track(fetcher, query)
+    if not item:
         print(json.dumps({"ok": False, "error": f"未找到与 '{query}' 匹配的歌词"}, ensure_ascii=False))
         return
 
-    item = results[0]
     lyrics = item.get("synced_lyrics") or item.get("plain_lyrics") or ""
     analyzer = CEFRAnalyzer()
     analysis = analyzer.analyze_song(lyrics, use_ai=use_ai)
