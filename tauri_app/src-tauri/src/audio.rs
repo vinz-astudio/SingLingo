@@ -78,13 +78,15 @@ impl WinAudio {
         if !self.loaded {
             return;
         }
-        if let Some(ms) = from_ms {
-            self.mci(&format!("play {} from {}", self.alias, ms));
+        let (err, _) = if let Some(ms) = from_ms {
+            self.mci(&format!("play {} from {}", self.alias, ms))
         } else {
-            self.mci(&format!("play {}", self.alias));
+            self.mci(&format!("play {}", self.alias))
+        };
+        if err == 0 {
+            self.is_playing = true;
+            self.is_paused = false;
         }
-        self.is_playing = true;
-        self.is_paused = false;
     }
 
     pub fn pause(&mut self) {
@@ -100,9 +102,15 @@ impl WinAudio {
         if !self.loaded {
             return;
         }
-        self.mci(&format!("resume {}", self.alias));
-        self.is_playing = true;
-        self.is_paused = false;
+        if !self.is_paused {
+            self.play(None);
+            return;
+        }
+        let (err, _) = self.mci(&format!("resume {}", self.alias));
+        if err == 0 {
+            self.is_playing = true;
+            self.is_paused = false;
+        }
     }
 
     pub fn seek_ms(&mut self, ms: u64) {

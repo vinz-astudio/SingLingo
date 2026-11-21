@@ -404,6 +404,7 @@ pub fn explain_line_fast(line: &LyricLine, grammar_focus: &str) -> String {
     let text = line.raw_text.as_str();
     let low = text.to_lowercase();
     let mut notes = Vec::new();
+    notes.extend(phrase_notes(text));
 
     let contractions = [
         ("i'd", "I'd = I would (习惯/虚拟) 或 I had"),
@@ -441,7 +442,7 @@ pub fn explain_line_fast(line: &LyricLine, grammar_focus: &str) -> String {
     }
 
     if notes.is_empty() {
-        notes.push("本句为日常高频表达，适合跟读连读与节奏。".into());
+        notes.push("本地资料没有匹配本句的表达。".into());
     }
     notes.join("\n")
 }
@@ -504,6 +505,10 @@ pub struct AppSettings {
     pub quiz_enabled: bool,
     #[serde(default = "default_volume")]
     pub volume: u32,
+    #[serde(default)]
+    pub study_level: String,
+    #[serde(default)]
+    pub study_style: String,
 }
 
 fn default_ai_mode() -> String {
@@ -522,6 +527,8 @@ impl Default for AppSettings {
             ai_mode: default_ai_mode(),
             quiz_enabled: true,
             volume: default_volume(),
+            study_level: String::new(),
+            study_style: String::new(),
         }
     }
 }
@@ -536,6 +543,9 @@ impl AppSettings {
     }
 
     pub fn save(&self, media_dir: &Path) {
+        if fs::create_dir_all(media_dir).is_err() {
+            return;
+        }
         let p = media_dir.join("settings.json");
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(p, json);
@@ -627,6 +637,14 @@ pub struct ContextLookupResult {
 }
 
 const PHRASE_COMBOS: &[(&[&str], &str)] = &[
+    (&["pick", "up", "the", "pieces"], "字面是捡起碎片。谈挫折时可指收拾残局、重新振作"),
+    (&["picking", "up", "the", "pieces"], "字面是捡起碎片。谈挫折时可指收拾残局、重新振作"),
+    (&["picked", "up", "the", "pieces"], "字面是捡起碎片。谈挫折时可指收拾残局、重新振作"),
+    (&["picks", "up", "the", "pieces"], "字面是捡起碎片。谈挫折时可指收拾残局、重新振作"),
+    (&["settle", "down"], "安定下来、过稳定的生活，也可指静下来"),
+    (&["settled", "down"], "安定下来、过稳定的生活，也可指静下来"),
+    (&["settling", "down"], "安定下来、过稳定的生活，也可指静下来"),
+    (&["settles", "down"], "安定下来、过稳定的生活，也可指静下来"),
     (&["look", "forward", "to"], "期待；盼望（固定三词搭配）"),
     (&["take", "for", "granted"], "视为理所当然（固定搭配）"),
     (&["in", "front", "of"], "在……前面（介词短语）"),
@@ -693,6 +711,14 @@ const PHRASE_COMBOS: &[(&[&str], &str)] = &[
     (&["because", "of"], "因为；由于"),
     (&["instead", "of"], "代替；而不是"),
 ];
+
+pub fn phrase_notes(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let tokens: Vec<_> = text.split(|c: char| !c.is_ascii_alphabetic() && c != '\'' && c != '’')
+        .filter(|word| !word.is_empty()).collect();
+    PHRASE_COMBOS.iter().filter(|(pattern, _)| tokens.windows(pattern.len()).any(|part| part == *pattern))
+        .take(3).map(|(pattern, meaning)| format!("词组 {}：{}", pattern.join(" "), meaning)).collect()
+}
 
 pub fn analyze_hover_context(
     word: &str,
