@@ -1,5 +1,3 @@
 yt-dlp>=2024.8.0
 requests>=2.31.0
 spacy>=3.7.0
-transformers>=4.44.0
-torch>=2.2.0

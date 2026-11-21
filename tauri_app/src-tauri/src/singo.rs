@@ -4,11 +4,67 @@ use serde::{Deserialize, Serialize};
 pub struct ChatTurn {
     pub question: String,
     pub answer: String,
+    #[serde(default)]
+    pub queries: Vec<String>,
 }
 
-pub const CAPABILITIES: &str = "我可以查词、讲当前歌词、回答英语问题，也能根据学习目标推荐歌曲。\n输入「搜 歌名」可搜歌入库。输入「学习进度」可查看查词和播放记录。\n曲库保存歌曲，目前没有独立歌单或批量加歌。";
+#[derive(Deserialize)]
+#[serde(tag = "name", content = "arguments", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    RecommendSongs(Recommendation),
+    FindSong { query: String },
+    FindSongByLyric { query: String },
+    AddSongs {
+        #[serde(default)]
+        selection: Vec<usize>,
+        #[serde(default)]
+        all: bool,
+    },
+    LibraryStatus { query: Option<String> },
+    Capabilities {},
+    StudyProgress {},
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recommendation {
+    pub level: Option<String>,
+    pub style: Option<String>,
+    pub count: Option<usize>,
+    #[serde(default)]
+    pub slow: bool,
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+#[derive(Default)]
+pub struct PendingImport {
+    next_id: u64,
+    plan: Option<(u64, Vec<String>)>,
+}
+
+impl PendingImport {
+    pub fn stage(&mut self, tracks: Vec<String>) -> u64 {
+        self.next_id += 1;
+        self.plan = Some((self.next_id, tracks));
+        self.next_id
+    }
+
+    pub fn take(&mut self, id: u64) -> Option<Vec<String>> {
+        if self.plan.as_ref().is_some_and(|(pending_id, _)| *pending_id == id) {
+            return self.plan.take().map(|(_, tracks)| tracks);
+        }
+        None
+    }
+
+    pub fn clear(&mut self) {
+        self.plan = None;
+    }
+}
+
+pub const CAPABILITIES: &str = "我可以查词、解释英语语法和歌词、按学习水平推荐歌、搜歌和查看学习记录。安装完整对话模型后，可以在聊天里把最近的候选加入曲库。入库会尝试下载音频，也可能只保存歌词。我会分别报告结果。曲库目前没有独立的自定义歌单。";
 pub const PLAYLIST_LIMIT: &str =
-    "目前没有独立歌单或批量加歌。你可以点击推荐下方的搜索按钮，一首一首加入曲库。";
+    "曲库目前没有独立的自定义歌单。你可以把推荐的歌曲加入曲库。";
 
 pub fn help_reply(question: &str) -> Option<&'static str> {
     if [
@@ -152,21 +208,80 @@ pub const PICKS: &[SongPick] = &[
         slow: false,
         focus: "练宗教意象和比喻",
     },
+    SongPick {
+        artist: "The Beatles",
+        title: "Hello, Goodbye",
+        level: "A1",
+        style: "pop",
+        slow: false,
+        focus: "练日常问候和 I say / you say",
+    },
+    SongPick {
+        artist: "Bob Marley & The Wailers",
+        title: "Three Little Birds",
+        level: "A2",
+        style: "chill",
+        slow: true,
+        focus: "练 don't 祈使句和 gonna 的口语用法",
+    },
+    SongPick {
+        artist: "Ben E. King",
+        title: "Stand by Me",
+        level: "B1",
+        style: "pop",
+        slow: true,
+        focus: "练 when 引导的句子和 stand by someone",
+    },
+    SongPick {
+        artist: "John Lennon",
+        title: "Imagine",
+        level: "B1",
+        style: "pop",
+        slow: true,
+        focus: "练祈使句和 there is 的缩写",
+    },
+    SongPick {
+        artist: "Tracy Chapman",
+        title: "Fast Car",
+        level: "B2",
+        style: "folk",
+        slow: true,
+        focus: "练叙述视角和日常口语缩读",
+    },
+    SongPick {
+        artist: "Bob Dylan",
+        title: "Subterranean Homesick Blues",
+        level: "C2",
+        style: "folk",
+        slow: false,
+        focus: "挑战快速连读、俚语和文化指涉",
+    },
 ];
 
 pub fn level_in(text: &str) -> Option<&str> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .find(|word| {
-            ["a2", "b1", "b2", "c1"]
+            ["a1", "a2", "b1", "b2", "c1", "c2"]
                 .iter()
                 .any(|level| word.eq_ignore_ascii_case(level))
         })
 }
 
 fn level_help(text: &str) -> Option<&'static str> {
-    (level_in(text).is_some_and(|level| level.eq_ignore_ascii_case("b1"))
-        && ["意思", "什么", "指什么", "标准", "解释", "怎么判断"].iter().any(|word| text.contains(word)))
-        .then_some("B1 是 CEFR 的中级英语水平。「B1 歌曲」指适合该水平练习的歌曲。\n选歌时看两点。第一，多数词和句型你能听懂。第二，语速和发音让你能跟读。歌曲难度是学习建议。")
+    let lower = text.to_lowercase();
+    if !["意思", "是什么", "什么水平", "按什么", "指什么", "标准", "怎么判断", "what does", "what is"].iter()
+        .any(|word| lower.contains(word)) {
+        return None;
+    }
+    match level_in(text)?.to_ascii_uppercase().as_str() {
+        "A1" => Some("A1 是 CEFR 的入门水平。你能理解熟悉的日常表达，也能用简单句介绍自己。"),
+        "A2" => Some("A2 是 CEFR 的基础水平。你能理解常见的日常表达，也能完成简单的信息交流。"),
+        "B1" => Some("B1 是 CEFR 的中级英语水平。你能听懂熟悉话题的要点，也能讲述经历和简单说明理由。\n「B1 歌曲」是学习建议。选歌时，看歌词词汇、句型和语速是否适合这个水平。"),
+        "B2" => Some("B2 是 CEFR 的中高级水平。你能理解较复杂的内容，也能表达观点并说明理由。"),
+        "C1" => Some("C1 是 CEFR 的高级水平。你能理解较长且有难度的内容，也能理解隐含意思。"),
+        "C2" => Some("C2 是 CEFR 的最高等级。你能轻松理解大部分听到或读到的内容，并准确表达细微差别。"),
+        _ => None,
+    }
 }
 
 fn second_conditional(text: &str) -> bool {
@@ -201,6 +316,41 @@ fn english_note(text: &str) -> Option<&'static str> {
         return Some("since 接起点。例：since Monday。for 接时长。例：for three days。\nI have been here since Monday. / I have been here for three days.");
     }
     None
+}
+
+pub fn grammar_reference(question: &str, history: &[ChatTurn]) -> Option<&'static str> {
+    let references = [
+        ("look forward to", "look forward to 的 to 是介词，后接名词或 -ing 形式。例句是 I look forward to meeting the team."),
+        ("wish i", "wish 后用过去式，表示与现在事实不同的愿望。know 的过去式是 knew，过去分词是 known。用 had + 过去分词，表示对过去的遗憾。例句是 I wish I knew the answer 和 I wish I had started earlier."),
+        ("wish she", "wish 后用过去式，表示与现在事实不同的愿望。例句是 She wishes she lived closer to work."),
+        ("stop to", "stop doing 表示停止当前的动作。stop to do 表示停下原来的事，然后去做另一件事。"),
+        ("remember to", "remember to do 表示记得要做的事。remember doing 表示记得做过的事。"),
+        ("suggested", "suggest 后可接名词、动名词或 that 从句。例句是 She suggested going home 和 She suggested that we go home。用这个结构时，suggest 后不接 to + 动词原形。"),
+        ("avoid", "avoid 后可接名词或动名词。例句是 We avoided driving at night。"),
+        ("decided to", "decide 后可接 to + 动词原形。例句是 They decided to wait。"),
+        ("must have", "must have + 过去分词常表示对过去的强推测。例句是 She must have missed the train."),
+        ("should have", "should have + 过去分词常表示过去该做却未做的事，也可以表示对过去情况的预期。"),
+        ("prefer", "prefer 后可接名词、-ing 形式或 to + 动词原形。比较时可用 prefer A to B 或 prefer to do A rather than do B。"),
+    ];
+    let current = question.to_lowercase();
+    if let Some((_, note)) = references.iter().find(|(term, _)| current.contains(term)) {
+        return Some(note);
+    }
+    if is_followup(question) || ["同一个", "同样的", "same structure"].iter().any(|term| current.contains(term)) {
+        let previous = history.last()?.question.to_lowercase();
+        return references.iter().find_map(|(term, note)| previous.contains(term).then_some(*note));
+    }
+    None
+}
+
+pub fn explicit_song_search(text: &str) -> Option<&str> {
+    text.strip_prefix("搜 ")
+        .or_else(|| text.strip_prefix("搜歌 "))
+        .or_else(|| text.strip_prefix("搜歌："))
+        .or_else(|| text.strip_prefix("搜歌:"))
+        .or_else(|| text.get(..7).filter(|prefix| prefix.eq_ignore_ascii_case("search "))
+            .and_then(|_| text.get(7..)))
+        .map(str::trim)
 }
 
 pub fn search_request(text: &str) -> Option<&str> {

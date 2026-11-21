@@ -2,7 +2,7 @@ import os
 import urllib.request
 import urllib.parse
 import json
-import yt_dlp
+import sys
 
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 LRCLIB_GET_URL = "https://lrclib.net/api/get"
@@ -12,7 +12,7 @@ class MediaFetcher:
         self.media_dir = media_dir
         os.makedirs(self.media_dir, exist_ok=True)
 
-    def search_lyrics(self, query, *, artist=None, title=None):
+    def search_lyrics(self, query, *, artist=None, title=None, raise_on_error=False):
         """Search tracks with lyrics on LRCLIB."""
         params = {"artist_name": artist, "track_name": title} if artist and title else {"q": query}
         url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
@@ -22,6 +22,8 @@ class MediaFetcher:
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(data, list):
+                    raise ValueError("LRCLIB returned an unexpected response format")
                 # Filter items that have at least some lyrics
                 results = []
                 for item in data:
@@ -40,7 +42,9 @@ class MediaFetcher:
                         })
                 return results
         except Exception as e:
-            print(f"Error querying LRCLIB: {e}")
+            if raise_on_error:
+                raise
+            print(f"Error querying LRCLIB: {e}", file=sys.stderr)
             return []
 
     def download_audio(self, search_query, song_id):
@@ -54,6 +58,12 @@ class MediaFetcher:
         if os.path.exists(target_mp3) and os.path.getsize(target_mp3) > 10000:
             print(f"Audio already exists for {song_id}")
             return f"/media/{song_id}.mp3"
+
+        try:
+            import yt_dlp
+        except ImportError as error:
+            print(f"Audio downloader unavailable: {error}", file=sys.stderr)
+            return None
 
         ydl_opts = {
             "format": "bestaudio[ext=m4a]/bestaudio/best",
