@@ -796,22 +796,15 @@ pub fn analyze_hover_context(
         clues.push("后接介词，注意与后面介词的搭配方向");
     }
 
-    let short_line = if line_text.chars().count() > 44 {
-        format!("{}…", line_text.chars().take(44).collect::<String>())
-    } else {
-        line_text.to_string()
-    };
-    let mut note = if clues.is_empty() {
-        format!("💡 按当前歌词句意判断：在「{}」中作核心词义理解", short_line)
-    } else {
-        format!("💡 按当前歌词句意判断：在「{}」中{}。", short_line, clues.join("；"))
-    };
-    if !grammar_focus.is_empty() {
-        let short_gf = grammar_focus.split('(').next().unwrap_or("").trim();
-        if !short_gf.is_empty() {
-            note.push_str(&format!("（本曲重点：{}）", short_gf));
+    if !clues.is_empty() {
+        let mut note = format!("💡 句法线索：{}。", clues.join("；"));
+        if !grammar_focus.is_empty() {
+            let short_gf = grammar_focus.split('(').next().unwrap_or("").trim();
+            if !short_gf.is_empty() {
+                note.push_str(&format!("（本曲重点：{}）", short_gf));
+            }
         }
+        res.context_note = note;
     }
-    res.context_note = note;
     res
 }

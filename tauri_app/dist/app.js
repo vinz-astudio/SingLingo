@@ -149,7 +149,15 @@ function renderState(s) {
   statusDot.classList.toggle("playing", !!s.is_playing);
   btnPlay.innerHTML = s.is_playing ? PAUSE_SVG : PLAY_SVG;
   btnPlay.classList.toggle("playing", !!s.is_playing);
-  btnLoop.classList.toggle("active", !!s.is_loop_sentence);
+  const lm = s.loop_mode || (s.is_loop_sentence ? "sentence" : "list");
+  btnLoop.classList.toggle("active", lm !== "list");
+  const loopTag = document.getElementById("loopTag");
+  if (loopTag) {
+    loopTag.textContent = lm === "sentence" ? "句" : lm === "single" ? "1" : lm === "shuffle" ? "乱" : "";
+  }
+  document.querySelectorAll(".lm-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === lm);
+  });
   btnLyrics.classList.toggle("lyrics-on", !!s.lyrics_visible);
 
   if (s.song_idx !== null && songs[s.song_idx]) {
@@ -197,7 +205,19 @@ document.getElementById("btnClose").addEventListener("click", () => appWin.hide(
 document.getElementById("btnPrevLine").addEventListener("click", async () => renderState(await invoke("prev_line")));
 document.getElementById("btnNextLine").addEventListener("click", async () => renderState(await invoke("next_line")));
 document.getElementById("btnNextSong").addEventListener("click", async () => renderState(await invoke("next_song")));
-btnLoop.addEventListener("click", async () => renderState(await invoke("toggle_loop_sentence")));
+const loopMenu = document.getElementById("loopMenu");
+btnLoop.addEventListener("click", (e) => {
+  e.stopPropagation();
+  loopMenu.style.display = loopMenu.style.display === "flex" ? "none" : "flex";
+});
+document.querySelectorAll(".lm-btn").forEach((b) => {
+  b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    loopMenu.style.display = "none";
+    renderState(await invoke("set_loop_mode", { mode: b.dataset.mode }));
+  });
+});
+window.addEventListener("click", () => { loopMenu.style.display = "none"; });
 btnPlay.addEventListener("click", async () => renderState(await invoke("toggle_play")));
 btnLyrics.addEventListener("click", async () => {
   const vis = await invoke("toggle_lyrics_window");

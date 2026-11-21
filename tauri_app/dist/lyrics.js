@@ -169,6 +169,13 @@ setInterval(async () => {
   }
 }, 8 * 60 * 1000);
 
+listen("open-settings", async () => {
+  const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
+  setAiMode.value = s.ai_mode || "essential";
+  setQuizEnabled.checked = s.quiz_enabled !== false;
+  settingsPopover.style.display = "block";
+});
+
 listen("switch-card-tab", (e) => {
   setTab(e.payload === "chat" ? "chat" : "lyrics");
 });
@@ -282,16 +289,26 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       }
 
       if (tok.kind !== "onomatopoeia" && line.raw_text) {
+        if (!res.context_note) {
+          tipContext.textContent = "🤖 Singo 正在按当前歌词句意解析…";
+          tipContext.style.display = "block";
+        }
         const hoverToken = `${tok.text}|${line.raw_text}`;
         el.dataset.activeHover = hoverToken;
         invoke("lookup_word_ai", {
           word: tok.text,
           lineText: line.raw_text,
         }).then((aiNote) => {
-          if (aiNote && tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
-            tipContext.textContent = `🤖 AI 按当前歌词句意判断：${aiNote}`;
-            tipContext.style.display = "block";
+          if (tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
+            if (aiNote) {
+              tipContext.textContent = `🤖 Singo 按当前歌词句意判断：${aiNote}`;
+              tipContext.style.display = "block";
+            } else if (!res.context_note) {
+              tipContext.style.display = "none";
+            }
           }
+        }).catch(() => {
+          if (!res.context_note) tipContext.style.display = "none";
         });
       }
     }, 200);

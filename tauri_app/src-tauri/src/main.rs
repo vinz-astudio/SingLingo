@@ -91,6 +91,7 @@ struct AppState {
     current_idx: Option<usize>,
     active_line_idx: usize,
     is_loop_sentence: bool,
+    loop_mode: String, // "list" | "shuffle" | "single" | "sentence"
     paused_by_hover: bool,
     dict: DictionaryStore,
     log: StudyLog,
@@ -106,6 +107,7 @@ struct PlaybackState {
     len_ms: u64,
     is_playing: bool,
     is_loop_sentence: bool,
+    loop_mode: String,
     volume: u32,
     lyrics_visible: bool,
 }
@@ -135,6 +137,7 @@ impl AppState {
             current_idx: None,
             active_line_idx: 0,
             is_loop_sentence: false,
+            loop_mode: "list".to_string(),
             paused_by_hover: false,
             dict,
             log,
@@ -214,7 +217,20 @@ impl AppState {
         if self.songs.is_empty() {
             return;
         }
-        let next = self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0);
+        let next = match self.loop_mode.as_str() {
+            "single" => self.current_idx.unwrap_or(0),
+            "shuffle" if self.songs.len() > 1 => {
+                let cur = self.current_idx.unwrap_or(0);
+                let step = (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(1)
+                    % (self.songs.len() - 1))
+                    + 1;
+                (cur + step) % self.songs.len()
+            }
+            _ => self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0),
+        };
         self.load_song_inner(next, true);
     }
 
@@ -226,6 +242,7 @@ impl AppState {
             len_ms: self.audio.length_ms,
             is_playing: self.audio.is_playing,
             is_loop_sentence: self.is_loop_sentence,
+            loop_mode: self.loop_mode.clone(),
             volume: self.audio.volume,
             lyrics_visible,
         }
@@ -398,9 +415,24 @@ fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) {
 }
 
 #[tauri::command]
+fn set_loop_mode(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, mode: String) -> PlaybackState {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let m = match mode.as_str() {
+        "shuffle" | "single" | "sentence" | "list" => mode,
+        _ => "list".to_string(),
+    };
+    st.loop_mode = m.clone();
+    st.is_loop_sentence = m == "sentence";
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
 fn toggle_loop_sentence(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     st.is_loop_sentence = !st.is_loop_sentence;
+    st.loop_mode = if st.is_loop_sentence { "sentence".into() } else { "list".into() };
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -490,7 +522,7 @@ fn lookup_word_ai(
         .settings
         .ai_mode
         .clone();
-    if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
+    if ai_mode == "off" || word.trim().is_empty() || line_text.trim().is_empty() {
         return String::new();
     }
     let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());
@@ -736,6 +768,36 @@ fn bot_command(
     }
 
     let mut st = state.lock().unwrap();
+    let low_cmd = trimmed.to_lowercase();
+    if low_cmd.contains("关闭小考") || low_cmd.contains("关掉小考") {
+        st.settings.quiz_enabled = false;
+        st.settings.save(&st.media_dir);
+        return BotReply { reply: "✅ Singo 已为你关闭「生词主动小考」。".into(), action_song_idx: None, songs_updated: false };
+    }
+    if low_cmd.contains("开启小考") || low_cmd.contains("打开小考") {
+        st.settings.quiz_enabled = true;
+        st.settings.save(&st.media_dir);
+        return BotReply { reply: "✅ Singo 已开启「生词主动小考」。".into(), action_song_idx: None, songs_updated: false };
+    }
+    if low_cmd == "关闭ai" || low_cmd == "关闭 ai" {
+        st.settings.ai_mode = "off".into();
+        st.settings.save(&st.media_dir);
+        return BotReply { reply: "✅ 已切换为「关闭 AI（低配兼容）」模式。".into(), action_song_idx: None, songs_updated: false };
+    }
+    if low_cmd == "开启ai" || low_cmd == "开启 ai" {
+        st.settings.ai_mode = "essential".into();
+        st.settings.save(&st.media_dir);
+        return BotReply { reply: "✅ 已开启「按需轻量 AI」模式。".into(), action_song_idx: None, songs_updated: false };
+    }
+    if trimmed.contains("单句循环") || trimmed.contains("单曲循环") || trimmed.contains("随机播放") || trimmed.contains("列表循环") {
+        let m = if trimmed.contains("单句") { "sentence" } else if trimmed.contains("单曲") { "single" } else if trimmed.contains("随机") { "shuffle" } else { "list" };
+        st.loop_mode = m.into();
+        st.is_loop_sentence = m == "sentence";
+        let snap = st.snapshot(is_lyrics_visible(&app));
+        let _ = app.emit("state-changed", snap);
+        return BotReply { reply: format!("✅ 播放模式已切换为：{}", trimmed), action_song_idx: None, songs_updated: false };
+    }
+
     if trimmed.contains("推荐") {
         let target = if trimmed.contains("7") {
             "7.5"
@@ -897,12 +959,13 @@ fn main() {
             let i_bot = MenuItem::with_id(app, "toggle_bot", "显示 / 隐藏 Singo", true, None::<&str>)?;
             let i_lyr = MenuItem::with_id(app, "toggle_lyrics", "显示 / 隐藏 歌词窗", true, None::<&str>)?;
             let i_chat = MenuItem::with_id(app, "toggle_chat", "打开 Singo 对话", true, None::<&str>)?;
+            let i_set = MenuItem::with_id(app, "open_settings", "设置 (AI / 小考)", true, None::<&str>)?;
             let i_play = MenuItem::with_id(app, "toggle_play", "播放 / 暂停", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let i_quit = MenuItem::with_id(app, "quit", "彻底退出 SingLingo", true, None::<&str>)?;
 
             let menu = MenuBuilder::new(app)
-                .items(&[&i_bot, &i_lyr, &i_chat, &i_play, &sep, &i_quit])
+                .items(&[&i_bot, &i_lyr, &i_chat, &i_set, &i_play, &sep, &i_quit])
                 .build()?;
 
             let _tray = TrayIconBuilder::new()
@@ -937,6 +1000,13 @@ fn main() {
                             let _ = w.set_focus();
                         }
                         let _ = app.emit("switch-card-tab", "chat");
+                    }
+                    "open_settings" => {
+                        if let Some(w) = app.get_webview_window("lyrics") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app.emit("open-settings", ());
                     }
                     "toggle_play" => {
                         if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
@@ -1031,6 +1101,7 @@ fn main() {
             next_line,
             next_song,
             set_volume,
+            set_loop_mode,
             toggle_loop_sentence,
             lookup_word,
             lookup_word_ai,

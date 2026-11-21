@@ -106,14 +106,21 @@
         <polyline points="18 15 12 9 6 15"></polyline>
       </svg>
     </button>
-    <button id="btnLoop" class="drop-btn pos-l2" title="单句循环">
+    <button id="btnLoop" class="drop-btn pos-l2" title="循环模式工具组（列表 / 随机 / 单曲 / 单句）">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="17 1 21 5 17 9"></polyline>
         <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
         <polyline points="7 23 3 19 7 15"></polyline>
         <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
       </svg>
+      <span id="loopTag" class="loop-tag"></span>
     </button>
+    <div id="loopMenu" class="loop-menu" style="display:none;">
+      <button class="lm-btn" data-mode="list" title="列表循环">🔁 列表</button>
+      <button class="lm-btn" data-mode="shuffle" title="随机播放">🔀 随机</button>
+      <button class="lm-btn" data-mode="single" title="单曲循环">🔂 单曲</button>
+      <button class="lm-btn" data-mode="sentence" title="单句循环">💬 单句</button>
+    </div>
     <button id="btnPlay" class="drop-btn hero pos-b1" title="播放 / 暂停">▶</button>
     <button id="btnLyrics" class="drop-btn lyrics-on pos-b2" title="独立歌词窗">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
