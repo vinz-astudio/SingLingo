@@ -1,0 +1,503 @@
+const { invoke } = window.__TAURI__.core;
+const { getCurrentWindow } = window.__TAURI__.window;
+const { listen } = window.__TAURI__.event;
+
+const lyrWin = getCurrentWindow();
+let songs = [];
+let state = { song_idx: 0, active_line_idx: 0, pos_ms: 0, len_ms: 1, is_playing: false };
+let lyricMode = "auto"; // "auto" | "line" | "article"
+let manualScrollUntil = 0;
+let scrubbing = false;
+let lastRenderedSongIdx = -1;
+let lastRenderedLineIdx = -1;
+
+let activeTab = "lyrics"; // "lyrics" | "chat"
+
+const tabLyrics = document.getElementById("tabLyrics");
+const tabChat = document.getElementById("tabChat");
+const lyricsView = document.getElementById("lyricsView");
+const chatView = document.getElementById("chatView");
+const chatMsgs = document.getElementById("chatMsgs");
+const chatInput = document.getElementById("chatInput");
+const btnMode = document.getElementById("btnMode");
+const ieltsFilter = document.getElementById("ieltsFilter");
+const songSelect = document.getElementById("songSelect");
+const compactTitle = document.getElementById("compactTitle");
+const grammarBanner = document.getElementById("grammarBanner");
+const lineFocusBox = document.getElementById("lineFocusBox");
+const singingBadge = document.getElementById("singingBadge");
+const focusTokens = document.getElementById("focusTokens");
+const nextPreview = document.getElementById("nextPreview");
+const articleScroll = document.getElementById("articleScroll");
+const curTime = document.getElementById("curTime");
+const totTime = document.getElementById("totTime");
+const scrubBar = document.getElementById("scrubBar");
+const tooltip = document.getElementById("wordTooltip");
+
+function setTab(tab) {
+  activeTab = tab;
+  tabLyrics.classList.toggle("active", tab === "lyrics");
+  tabChat.classList.toggle("active", tab === "chat");
+  lyricsView.style.display = tab === "lyrics" ? "flex" : "none";
+  chatView.style.display = tab === "chat" ? "flex" : "none";
+  updateChromeForHeight();
+  if (tab === "chat") chatInput.focus();
+}
+
+tabLyrics.addEventListener("click", () => setTab("lyrics"));
+tabChat.addEventListener("click", () => setTab("chat"));
+
+function appendMsg(text, isUser) {
+  const div = document.createElement("div");
+  div.className = `msg ${isUser ? "user" : "bot"}`;
+  div.textContent = text;
+  chatMsgs.appendChild(div);
+  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+}
+
+async function sendBotCmd(cmd) {
+  const text = cmd.trim();
+  if (!text) return;
+  appendMsg(text, true);
+  const res = await invoke("bot_command", { cmd: text });
+  appendMsg(res.reply, false);
+  if (res.songs_updated) {
+    songs = await invoke("get_songs");
+    populateSongSelect();
+  }
+  applyState(await invoke("get_state"));
+}
+
+document.querySelectorAll(".chip").forEach((c) => {
+  c.addEventListener("click", () => sendBotCmd(c.dataset.cmd));
+});
+document.getElementById("btnSend").addEventListener("click", () => {
+  const txt = chatInput.value;
+  chatInput.value = "";
+  sendBotCmd(txt);
+});
+chatInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const txt = chatInput.value;
+    chatInput.value = "";
+    sendBotCmd(txt);
+  }
+});
+
+const btnSettings = document.getElementById("btnSettings");
+const settingsPopover = document.getElementById("settingsPopover");
+const setAiMode = document.getElementById("setAiMode");
+const setQuizEnabled = document.getElementById("setQuizEnabled");
+const quizBox = document.getElementById("quizBox");
+const quizWord = document.getElementById("quizWord");
+const quizMeta = document.getElementById("quizMeta");
+const quizOptions = document.getElementById("quizOptions");
+const quizFeedback = document.getElementById("quizFeedback");
+
+let quizVisible = false;
+
+btnSettings.addEventListener("click", async () => {
+  const open = settingsPopover.style.display === "block";
+  if (!open) {
+    const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
+    setAiMode.value = s.ai_mode || "essential";
+    setQuizEnabled.checked = s.quiz_enabled !== false;
+  }
+  settingsPopover.style.display = open ? "none" : "block";
+});
+
+async function persistSettings() {
+  await invoke("save_settings", {
+    aiMode: setAiMode.value,
+    quizEnabled: setQuizEnabled.checked,
+  }).catch(() => {});
+}
+setAiMode.addEventListener("change", persistSettings);
+setQuizEnabled.addEventListener("change", persistSettings);
+
+function showQuiz(q) {
+  if (!q || quizVisible) return;
+  quizVisible = true;
+  quizWord.textContent = q.word;
+  quizMeta.textContent = `${q.phonetic ? q.phonetic + " · " : ""}${q.song ? "出自《" + q.song + "》" : ""}`;
+  quizFeedback.textContent = "";
+  quizOptions.innerHTML = "";
+  let answered = false;
+  q.options.forEach((optText, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "quiz-opt";
+    btn.textContent = optText;
+    btn.addEventListener("click", () => {
+      if (answered) return;
+      answered = true;
+      if (idx === q.correct_idx) {
+        btn.classList.add("correct");
+        quizFeedback.textContent = "✅ 记住了！";
+      } else {
+        btn.classList.add("wrong");
+        quizOptions.children[q.correct_idx]?.classList.add("correct");
+        quizFeedback.textContent = `💡 正确释义：${q.options[q.correct_idx]}`;
+      }
+      setTimeout(() => closeQuiz(true), 1200);
+    });
+    quizOptions.appendChild(btn);
+  });
+  quizBox.style.display = "flex";
+  lyrWin.show().catch(() => {});
+}
+
+async function closeQuiz(resumePlay) {
+  quizVisible = false;
+  quizBox.style.display = "none";
+  await invoke("finish_quiz", { resumePlay: !!resumePlay }).catch(() => {});
+}
+
+document.getElementById("btnQuizSkip").addEventListener("click", () => closeQuiz(true));
+document.getElementById("btnDisableQuiz").addEventListener("click", async () => {
+  setQuizEnabled.checked = false;
+  await persistSettings();
+  await closeQuiz(true);
+});
+
+listen("show-quiz", (e) => showQuiz(e.payload));
+
+// Idle occasional quiz (every 8 minutes when app is open and not playing)
+setInterval(async () => {
+  if (!state.is_playing && !quizVisible && tooltip.style.display !== "block") {
+    const q = await invoke("get_quiz_question").catch(() => null);
+    if (q) showQuiz(q);
+  }
+}, 8 * 60 * 1000);
+
+listen("switch-card-tab", (e) => {
+  setTab(e.payload === "chat" ? "chat" : "lyrics");
+});
+
+function fmtSec(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function effectiveMode() {
+  if (lyricMode !== "auto") return lyricMode;
+  return window.innerHeight < 220 ? "line" : "article";
+}
+
+function updateChromeForHeight() {
+  if (activeTab === "chat") {
+    btnMode.style.display = "none";
+    ieltsFilter.style.display = "none";
+    songSelect.style.display = "none";
+    compactTitle.style.display = "block";
+    return;
+  }
+  btnMode.style.display = "inline-block";
+  const eff = effectiveMode();
+  const short = window.innerHeight < 175;
+  ieltsFilter.style.display = short ? "none" : "block";
+  songSelect.style.display = short ? "none" : "block";
+  compactTitle.style.display = short ? "block" : "none";
+  grammarBanner.style.display = eff === "article" && !short ? "block" : "none";
+
+  lineFocusBox.style.display = eff === "line" ? "flex" : "none";
+  articleScroll.style.display = eff === "article" ? "flex" : "none";
+
+  if (lyricMode === "auto") {
+    btnMode.textContent = eff === "line" ? "✨ 自动·逐句" : "✨ 自动·文章";
+  } else if (lyricMode === "line") {
+    btnMode.textContent = "💬 逐句";
+  } else {
+    btnMode.textContent = "📄 文章";
+  }
+}
+
+function populateSongSelect() {
+  const filter = ieltsFilter.value;
+  songSelect.innerHTML = "";
+  songs.forEach((s, idx) => {
+    const band = String(s.ielts_band || "");
+    if (filter !== "ALL" && !band.includes(filter)) return;
+    const opt = document.createElement("option");
+    opt.value = idx;
+    const lvl = band || s.analysis?.metrics?.difficulty_tier || "";
+    opt.textContent = `${s.title} — ${s.artist} (${lvl})`;
+    songSelect.appendChild(opt);
+  });
+  if (state.song_idx !== null) songSelect.value = state.song_idx;
+}
+
+// Hover-to-Pause + Bilingual Tooltip
+let hoverTimer = null;
+let pausedByHover = false;
+
+function clearComboHighlight() {
+  document.querySelectorAll(".tok.combo-hi").forEach((el) => el.classList.remove("combo-hi"));
+}
+
+function attachWordHover(el, tok, line, tokIdx, container) {
+  el.addEventListener("mouseenter", (e) => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(async () => {
+      const didPause = await invoke("pause_for_hover");
+      if (didPause) pausedByHover = true;
+      const song = songs[state.song_idx];
+      const songTitle = song?.title || "";
+      document.getElementById("tipWord").textContent = tok.text;
+      document.getElementById("tipPhon").textContent = tok.phonetic || "";
+      const tipPhrase = document.getElementById("tipPhrase");
+      const tipContext = document.getElementById("tipContext");
+      tipPhrase.style.display = "none";
+      tipContext.style.display = "none";
+      document.getElementById("tipZh").textContent = "正在分析词义与语境...";
+      document.getElementById("tipEn").textContent = "";
+      positionTooltip(e.clientX, e.clientY);
+      tooltip.style.display = "block";
+
+      const res = await invoke("lookup_word", {
+        word: tok.text,
+        lemma: tok.lemma || tok.text,
+        songTitle,
+        lineText: line.raw_text || "",
+        lineTokens: line.tokens.map((t) => t.text),
+        tokenIdx: tokIdx,
+        tokKind: tok.kind || "word",
+        grammarFocus: song?.grammar_focus || "",
+      });
+      if (res.phonetic) document.getElementById("tipPhon").textContent = res.phonetic;
+      document.getElementById("tipZh").textContent = res.zh_explain || "暂无中文释义";
+      document.getElementById("tipEn").textContent = res.definition || "";
+
+      if (res.phrase_match) {
+        tipPhrase.textContent = `🔗 词组搭配：${res.phrase_match}`;
+        tipPhrase.style.display = "block";
+        clearComboHighlight();
+        (res.matched_indices || []).forEach((mi) => {
+          const targetEl = container.querySelector(`[data-tok-idx="${mi}"]`);
+          if (targetEl) targetEl.classList.add("combo-hi");
+        });
+      }
+      if (res.context_note) {
+        tipContext.textContent = res.context_note;
+        tipContext.style.display = "block";
+      }
+
+      if (tok.kind !== "onomatopoeia" && line.raw_text) {
+        const hoverToken = `${tok.text}|${line.raw_text}`;
+        el.dataset.activeHover = hoverToken;
+        invoke("lookup_word_ai", {
+          word: tok.text,
+          lineText: line.raw_text,
+        }).then((aiNote) => {
+          if (aiNote && tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
+            tipContext.textContent = `🤖 AI 按当前歌词句意判断：${aiNote}`;
+            tipContext.style.display = "block";
+          }
+        });
+      }
+    }, 200);
+  });
+
+  el.addEventListener("mousemove", (e) => {
+    if (tooltip.style.display === "block") positionTooltip(e.clientX, e.clientY);
+  });
+
+  el.addEventListener("mouseleave", async () => {
+    clearTimeout(hoverTimer);
+    delete el.dataset.activeHover;
+    clearComboHighlight();
+    tooltip.style.display = "none";
+    if (pausedByHover) {
+      pausedByHover = false;
+      await invoke("resume_from_hover");
+    }
+  });
+}
+
+function positionTooltip(x, y) {
+  const w = 240;
+  const left = Math.min(window.innerWidth - w - 8, Math.max(8, x + 12));
+  const top = y > window.innerHeight - 110 ? Math.max(8, y - 95) : y + 16;
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+}
+
+function renderTokensInto(container, line, lineIdx) {
+  container.innerHTML = "";
+  line.tokens.forEach((tok, tokIdx) => {
+    const span = document.createElement("span");
+    span.dataset.tokIdx = tokIdx;
+    if (tok.kind === "punct") {
+      span.className = "punct";
+      span.textContent = tok.text;
+    } else {
+      const hi = tok.cefr === "C1" || tok.cefr === "B2" || tok.cefr === "ADVANCED";
+      const vocal = tok.kind === "onomatopoeia";
+      span.className = `tok${hi ? " hi" : ""}${vocal ? " vocal" : ""}`;
+      span.textContent = tok.text;
+      attachWordHover(span, tok, line, tokIdx, container);
+      span.addEventListener("click", (e) => {
+        e.stopPropagation();
+        invoke("seek_line", { lineIdx });
+      });
+    }
+    container.appendChild(span);
+  });
+}
+
+function renderSongLyrics(song) {
+  articleScroll.innerHTML = "";
+  if (!song) return;
+  compactTitle.textContent = song.title;
+  grammarBanner.textContent = song.grammar_focus ? `🎯 ${song.grammar_focus}` : "";
+  song.analysis.lines.forEach((line, idx) => {
+    const div = document.createElement("div");
+    div.className = "lyric-line";
+    div.dataset.idx = idx;
+    renderTokensInto(div, line, idx);
+    div.addEventListener("click", () => invoke("seek_line", { lineIdx: idx }));
+    articleScroll.appendChild(div);
+  });
+}
+
+function renderLineFocus(song) {
+  if (!song) return;
+  singingBadge.textContent = state.is_playing ? "🎙 Bot 正在唱" : "💬 逐句模式";
+  const line = song.analysis.lines[state.active_line_idx];
+  const next = song.analysis.lines[state.active_line_idx + 1];
+  if (line) renderTokensInto(focusTokens, line, state.active_line_idx);
+  nextPreview.textContent = next ? `Next: ${next.raw_text}` : "";
+}
+
+function applyState(s) {
+  state = s;
+  const song = s.song_idx !== null ? songs[s.song_idx] : null;
+  if (s.song_idx !== lastRenderedSongIdx) {
+    lastRenderedSongIdx = s.song_idx;
+    lastRenderedLineIdx = -1;
+    if (songSelect.value != s.song_idx) songSelect.value = s.song_idx;
+    renderSongLyrics(song);
+  }
+
+  if (s.active_line_idx !== lastRenderedLineIdx || effectiveMode() === "line") {
+    lastRenderedLineIdx = s.active_line_idx;
+    renderLineFocus(song);
+    const lines = articleScroll.querySelectorAll(".lyric-line");
+    lines.forEach((el, i) => {
+      const act = i === s.active_line_idx;
+      el.classList.toggle("active", act);
+      if (act && Date.now() >= manualScrollUntil && effectiveMode() === "article") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+  }
+
+  curTime.textContent = fmtSec(s.pos_ms);
+  totTime.textContent = fmtSec(s.len_ms);
+  if (!scrubbing && s.len_ms > 0) {
+    scrubBar.value = Math.round((s.pos_ms / s.len_ms) * 1000);
+  }
+  updateChromeForHeight();
+}
+
+btnMode.addEventListener("click", () => {
+  lyricMode = lyricMode === "auto" ? "line" : lyricMode === "line" ? "article" : "auto";
+  updateChromeForHeight();
+  applyState(state);
+});
+
+ieltsFilter.addEventListener("change", populateSongSelect);
+songSelect.addEventListener("change", async () => {
+  const idx = Number(songSelect.value);
+  applyState(await invoke("load_song", { idx, autoPlay: true }));
+});
+
+document.getElementById("btnHideLyrics").addEventListener("click", () => lyrWin.hide());
+
+articleScroll.addEventListener("wheel", () => {
+  manualScrollUntil = Date.now() + 3000;
+});
+
+scrubBar.addEventListener("mousedown", () => { scrubbing = true; });
+scrubBar.addEventListener("input", () => {
+  const ms = Math.round((Number(scrubBar.value) / 1000) * (state.len_ms || 1));
+  curTime.textContent = fmtSec(ms);
+});
+scrubBar.addEventListener("change", async () => {
+  scrubbing = false;
+  const ms = Math.round((Number(scrubBar.value) / 1000) * (state.len_ms || 1));
+  applyState(await invoke("seek_ms", { ms }));
+});
+
+document.getElementById("resizeGrip").addEventListener("mousedown", (e) => {
+  if (e.button === 0) lyrWin.startResizeDragging("SouthEast");
+});
+document.getElementById("chatResizeGrip").addEventListener("mousedown", (e) => {
+  if (e.button === 0) lyrWin.startResizeDragging("SouthEast");
+});
+
+// Generous grab area: dragging any non-interactive area of the card moves the window
+document.getElementById("lyricsCard").addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest("button, select, input, option, .tok, .lyric-line, .chip, #resizeGrip, #chatResizeGrip")) return;
+  lyrWin.startDragging();
+});
+
+window.addEventListener("resize", () => {
+  updateChromeForHeight();
+  if (songs[state.song_idx]) renderLineFocus(songs[state.song_idx]);
+});
+
+listen("state-changed", (e) => applyState(e.payload));
+listen("songs-updated", async () => {
+  songs = await invoke("get_songs");
+  populateSongSelect();
+  lastRenderedSongIdx = -1;
+  applyState(await invoke("get_state"));
+});
+
+const onboardBox = document.getElementById("onboardBox");
+const btnObGo = document.getElementById("btnObGo");
+
+btnObGo.addEventListener("click", async () => {
+  const level = document.getElementById("obLevel").value;
+  const style = document.getElementById("obStyle").value;
+  btnObGo.disabled = true;
+  btnObGo.textContent = "Singo 正在思考推荐...";
+  const res = await invoke("onboard_recommend", { level, style }).catch(() => ({
+    message: "🎵 Singo 为你推荐以下起步曲目，点击即可搜歌入库：",
+    suggested_queries: ["Adele Someone Like You", "Ed Sheeran Perfect"],
+  }));
+  btnObGo.disabled = false;
+  btnObGo.textContent = "✨ 让 Singo 为我推荐并搜歌";
+  onboardBox.style.display = "none";
+
+  const div = document.createElement("div");
+  div.className = "msg bot";
+  div.textContent = res.message;
+  const btnWrap = document.createElement("div");
+  btnWrap.className = "chip-row";
+  btnWrap.style.marginTop = "6px";
+  (res.suggested_queries || []).forEach((q) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = `🚀 搜 ${q}`;
+    b.addEventListener("click", () => sendBotCmd(`搜 ${q}`));
+    btnWrap.appendChild(b);
+  });
+  div.appendChild(btnWrap);
+  chatMsgs.appendChild(div);
+  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+});
+
+async function init() {
+  songs = await invoke("get_songs");
+  populateSongSelect();
+  applyState(await invoke("get_state"));
+  if (songs.length === 0) {
+    setTab("chat");
+    onboardBox.style.display = "flex";
+  }
+  setInterval(async () => applyState(await invoke("get_state")), 120);
+}
+
+init();

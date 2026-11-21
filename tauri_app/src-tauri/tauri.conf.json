@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SingLingo",
+  "version": "1.0.0",
+  "identifier": "com.singlingo.desktop",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "bot",
+        "title": "SingLingo · Singo",
+        "url": "index.html",
+        "width": 264,
+        "height": 264,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true
+      },
+      {
+        "label": "lyrics",
+        "title": "SingLingo · 歌词与对话",
+        "url": "lyrics.html",
+        "width": 420,
+        "height": 470,
+        "minWidth": 260,
+        "minHeight": 120,
+        "visible": false,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

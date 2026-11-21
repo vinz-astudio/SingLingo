@@ -1,0 +1,20 @@
+# Build & Runtime Caches
+tauri_app/src-tauri/target/
+native_app/
+frontend/
+.venv/
+__pycache__/
+*.pyc
+*.exe
+
+# Large AI Model Weights (downloaded via setup_env.bat)
+backend/models/
+backend/data/ai_context_cache.json
+
+# User Song Library & Personal Study Data (users build their own via Singo onboarding)
+media/*.mp3
+media/*.wav
+media/*.m4a
+media/library.json
+media/study_log.json
+media/settings.json

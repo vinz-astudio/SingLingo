@@ -1,0 +1,1049 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod data;
+
+use audio::WinAudio;
+use data::{
+    analyze_hover_context, explain_line_fast, generate_quiz, load_songs, recommend_song,
+    AppSettings, ContextLookupResult, DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use tauri::{
+    menu::{MenuBuilder, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, State,
+};
+
+struct AiWorkerState {
+    base_dir: PathBuf,
+    cache_path: PathBuf,
+    cache: HashMap<String, String>,
+    child: Option<(Child, ChildStdin, BufReader<ChildStdout>)>,
+}
+
+impl AiWorkerState {
+    fn new(base_dir: PathBuf) -> Self {
+        let cache_path = base_dir.join("backend").join("data").join("ai_context_cache.json");
+        let cache = fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+            .unwrap_or_default();
+        Self {
+            base_dir,
+            cache_path,
+            cache,
+            child: None,
+        }
+    }
+
+    fn call_json(&mut self, req: &serde_json::Value) -> Option<serde_json::Value> {
+        if self.child.is_none() {
+            let script = self.base_dir.join("backend").join("ai_worker.py");
+            if !script.exists() {
+                return None;
+            }
+            let mut cmd = Command::new("python");
+            cmd.arg(&script)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .creation_flags(0x08000000);
+            if let Ok(mut ch) = cmd.spawn() {
+                if let (Some(stdin), Some(stdout)) = (ch.stdin.take(), ch.stdout.take()) {
+                    self.child = Some((ch, stdin, BufReader::new(stdout)));
+                }
+            }
+        }
+        let (_, stdin, reader) = self.child.as_mut()?;
+        let line = format!("{}\n", req.to_string());
+        if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+            self.child = None;
+            return None;
+        }
+        let mut resp = String::new();
+        if reader.read_line(&mut resp).ok()? == 0 {
+            self.child = None;
+            return None;
+        }
+        serde_json::from_str::<serde_json::Value>(resp.trim()).ok()
+    }
+
+    fn save_cache(&self) {
+        if let Ok(s) = serde_json::to_string_pretty(&self.cache) {
+            let _ = fs::write(&self.cache_path, s);
+        }
+    }
+}
+
+struct AppState {
+    base_dir: PathBuf,
+    media_dir: PathBuf,
+    audio: WinAudio,
+    songs: Vec<Song>,
+    current_idx: Option<usize>,
+    active_line_idx: usize,
+    is_loop_sentence: bool,
+    paused_by_hover: bool,
+    dict: DictionaryStore,
+    log: StudyLog,
+    settings: AppSettings,
+    pending_quiz_resume: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct PlaybackState {
+    song_idx: Option<usize>,
+    active_line_idx: usize,
+    pos_ms: u64,
+    len_ms: u64,
+    is_playing: bool,
+    is_loop_sentence: bool,
+    volume: u32,
+    lyrics_visible: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct BotReply {
+    reply: String,
+    action_song_idx: Option<usize>,
+    songs_updated: bool,
+}
+
+impl AppState {
+    fn new(base_dir: PathBuf) -> Self {
+        let media_dir = base_dir.join("media");
+        let data_dir = base_dir.join("backend").join("data");
+        let songs = load_songs(&media_dir);
+        let dict = DictionaryStore::load(&data_dir);
+        let log = StudyLog::load(&media_dir);
+        let settings = AppSettings::load(&media_dir);
+        let mut audio = WinAudio::new();
+        audio.set_volume(settings.volume);
+        let mut st = Self {
+            base_dir,
+            media_dir,
+            audio,
+            songs,
+            current_idx: None,
+            active_line_idx: 0,
+            is_loop_sentence: false,
+            paused_by_hover: false,
+            dict,
+            log,
+            settings,
+            pending_quiz_resume: false,
+        };
+        if !st.songs.is_empty() {
+            st.load_song_inner(0, false);
+        }
+        st
+    }
+
+    fn load_song_inner(&mut self, idx: usize, auto_play: bool) {
+        if idx >= self.songs.len() {
+            return;
+        }
+        let mp3 = self.songs[idx].mp3_path(&self.media_dir);
+        self.current_idx = Some(idx);
+        self.active_line_idx = 0;
+        self.paused_by_hover = false;
+        if let Some(p) = mp3 {
+            self.audio.load(&p);
+            if auto_play {
+                self.audio.play(None);
+            }
+        }
+    }
+
+    fn sync_playback(&mut self) -> Option<QuizQuestion> {
+        if !self.audio.is_playing {
+            return None;
+        }
+        let pos_ms = self.audio.position_ms();
+        let cur_sec = pos_ms as f64 / 1000.0;
+
+        if let Some(idx) = self.current_idx {
+            if let Some(song) = self.songs.get(idx) {
+                let lines = &song.analysis.lines;
+                if self.is_loop_sentence && self.active_line_idx < lines.len() {
+                    let line = &lines[self.active_line_idx];
+                    let end_t = lines
+                        .get(self.active_line_idx + 1)
+                        .map(|n| n.time)
+                        .unwrap_or(line.time + 4.0);
+                    if cur_sec >= end_t {
+                        self.audio.seek_ms((line.time * 1000.0) as u64);
+                        return None;
+                    }
+                }
+                for (i, l) in lines.iter().enumerate() {
+                    let end_t = lines.get(i + 1).map(|n| n.time).unwrap_or(l.time + 5.0);
+                    if cur_sec >= l.time && cur_sec < end_t {
+                        self.active_line_idx = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if self.audio.is_stopped() {
+            if self.settings.quiz_enabled {
+                if let Some(q) = generate_quiz(&self.log, &self.dict) {
+                    if !self.songs.is_empty() {
+                        let next = self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0);
+                        self.load_song_inner(next, false);
+                        self.pending_quiz_resume = true;
+                        return Some(q);
+                    }
+                }
+            }
+            self.next_song_inner();
+        }
+        None
+    }
+
+    fn next_song_inner(&mut self) {
+        if self.songs.is_empty() {
+            return;
+        }
+        let next = self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0);
+        self.load_song_inner(next, true);
+    }
+
+    fn snapshot(&self, lyrics_visible: bool) -> PlaybackState {
+        PlaybackState {
+            song_idx: self.current_idx,
+            active_line_idx: self.active_line_idx,
+            pos_ms: self.audio.position_ms(),
+            len_ms: self.audio.length_ms,
+            is_playing: self.audio.is_playing,
+            is_loop_sentence: self.is_loop_sentence,
+            volume: self.audio.volume,
+            lyrics_visible,
+        }
+    }
+}
+
+fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("lyrics")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn get_songs(state: State<'_, Mutex<AppState>>) -> Vec<Song> {
+    state.lock().unwrap().songs.clone()
+}
+
+#[tauri::command]
+fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let quiz = st.sync_playback();
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    if let Some(q) = quiz {
+        let _ = app.emit("show-quiz", q);
+    }
+    snap
+}
+
+#[tauri::command]
+fn load_song(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    idx: usize,
+    auto_play: bool,
+) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.load_song_inner(idx, auto_play);
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn toggle_play(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.paused_by_hover = false;
+    if st.current_idx.is_none() && !st.songs.is_empty() {
+        st.load_song_inner(0, true);
+    } else if st.audio.is_playing {
+        st.audio.pause();
+    } else if st.audio.length_ms > 0 {
+        st.audio.resume();
+    } else if let Some(i) = st.current_idx {
+        st.load_song_inner(i, true);
+    }
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn pause_for_hover(state: State<'_, Mutex<AppState>>) -> bool {
+    let mut st = state.lock().unwrap();
+    if st.audio.is_playing {
+        st.audio.pause();
+        st.paused_by_hover = true;
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+fn resume_from_hover(state: State<'_, Mutex<AppState>>) {
+    let mut st = state.lock().unwrap();
+    if st.paused_by_hover {
+        st.paused_by_hover = false;
+        if !st.audio.is_playing {
+            st.audio.resume();
+        }
+    }
+}
+
+#[tauri::command]
+fn seek_ms(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, ms: u64) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.audio.seek_ms(ms);
+    st.sync_playback();
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn seek_line(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    line_idx: usize,
+) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    if let Some(i) = st.current_idx {
+        if let Some(song) = st.songs.get(i) {
+            if let Some(line) = song.analysis.lines.get(line_idx) {
+                let ms = (line.time * 1000.0) as u64;
+                st.active_line_idx = line_idx;
+                st.audio.seek_ms(ms);
+                if !st.audio.is_playing {
+                    st.audio.resume();
+                }
+            }
+        }
+    }
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn prev_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    let target = st.active_line_idx.saturating_sub(1);
+    if let Some(i) = st.current_idx {
+        if let Some(line) = st.songs.get(i).and_then(|s| s.analysis.lines.get(target)) {
+            let ms = (line.time * 1000.0) as u64;
+            st.active_line_idx = target;
+            st.audio.seek_ms(ms);
+        }
+    }
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn next_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    if let Some(i) = st.current_idx {
+        if let Some(song) = st.songs.get(i) {
+            if st.active_line_idx + 1 < song.analysis.lines.len() {
+                let target = st.active_line_idx + 1;
+                let ms = (song.analysis.lines[target].time * 1000.0) as u64;
+                st.active_line_idx = target;
+                st.audio.seek_ms(ms);
+            }
+        }
+    }
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn next_song(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.next_song_inner();
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let v = vol.min(100);
+    st.audio.set_volume(v);
+    if st.settings.volume != v {
+        st.settings.volume = v;
+        st.settings.save(&st.media_dir);
+    }
+}
+
+#[tauri::command]
+fn toggle_loop_sentence(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.is_loop_sentence = !st.is_loop_sentence;
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
+fn lookup_word(
+    state: State<'_, Mutex<AppState>>,
+    word: String,
+    lemma: String,
+    song_title: String,
+    line_text: String,
+    line_tokens: Vec<String>,
+    token_idx: usize,
+    tok_kind: String,
+    grammar_focus: String,
+) -> ContextLookupResult {
+    let local_entry = {
+        let mut st = state.lock().unwrap();
+        let media_dir = st.media_dir.clone();
+        if let Some(entry) = st.dict.get_local(&word, &lemma) {
+            st.log.record_hover(
+                &media_dir,
+                &word,
+                &lemma,
+                &entry.zh_explain,
+                &entry.phonetic,
+                &song_title,
+            );
+            Some(entry)
+        } else {
+            None
+        }
+    };
+
+    let entry = if let Some(e) = local_entry {
+        e
+    } else {
+        let (tx, rx) = mpsc::channel();
+        {
+            let st = state.lock().unwrap();
+            st.dict.spawn_lookup(word.clone(), lemma.clone(), tx);
+        }
+        if let Ok((key, e)) = rx.recv() {
+            let mut st = state.lock().unwrap();
+            let media_dir = st.media_dir.clone();
+            st.dict.insert_and_save(key, e.clone());
+            st.log.record_hover(
+                &media_dir,
+                &word,
+                &lemma,
+                &e.zh_explain,
+                &e.phonetic,
+                &song_title,
+            );
+            e
+        } else {
+            DictEntry {
+                zh_explain: "暂无释义".into(),
+                ..Default::default()
+            }
+        }
+    };
+
+    analyze_hover_context(
+        &word,
+        &lemma,
+        &entry,
+        &line_text,
+        &line_tokens,
+        token_idx,
+        &tok_kind,
+        &grammar_focus,
+    )
+}
+
+#[tauri::command]
+fn lookup_word_ai(
+    state: State<'_, Mutex<AppState>>,
+    ai: State<'_, Mutex<AiWorkerState>>,
+    word: String,
+    line_text: String,
+) -> String {
+    let ai_mode = state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .ai_mode
+        .clone();
+    if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
+        return String::new();
+    }
+    let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());
+    {
+        let st = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = st.cache.get(&key) {
+            return cached.clone();
+        }
+    }
+    let req = serde_json::json!({
+        "cmd": "hover",
+        "word": word,
+        "line": line_text,
+    });
+    let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(resp) = st.call_json(&req) {
+        if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
+            let trimmed = ctx_txt.trim().to_string();
+            if !trimmed.is_empty() {
+                st.cache.insert(key, trimmed.clone());
+                st.save_cache();
+                return trimmed;
+            }
+        }
+    }
+    String::new()
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, Mutex<AppState>>) -> AppSettings {
+    state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone()
+}
+
+#[tauri::command]
+fn save_settings(
+    state: State<'_, Mutex<AppState>>,
+    ai: State<'_, Mutex<AiWorkerState>>,
+    ai_mode: String,
+    quiz_enabled: bool,
+) -> AppSettings {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    st.settings.ai_mode = ai_mode.clone();
+    st.settings.quiz_enabled = quiz_enabled;
+    st.settings.save(&st.media_dir);
+    let saved = st.settings.clone();
+    drop(st);
+    if ai_mode == "off" {
+        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((mut ch, _, _)) = aist.child.take() {
+            let _ = ch.kill();
+        }
+    }
+    saved
+}
+
+#[tauri::command]
+fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Option<QuizQuestion> {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    if !st.settings.quiz_enabled {
+        return None;
+    }
+    generate_quiz(&st.log, &st.dict)
+}
+
+#[tauri::command]
+fn finish_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, resume_play: bool) {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.pending_quiz_resume {
+        st.pending_quiz_resume = false;
+        if resume_play && !st.audio.is_playing {
+            st.audio.play(None);
+        }
+        let snap = st.snapshot(is_lyrics_visible(&app));
+        let _ = app.emit("state-changed", snap);
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct OnboardReply {
+    message: String,
+    suggested_queries: Vec<String>,
+}
+
+#[tauri::command]
+fn onboard_recommend(
+    state: State<'_, Mutex<AppState>>,
+    ai: State<'_, Mutex<AiWorkerState>>,
+    level: String,
+    style: String,
+) -> OnboardReply {
+    let suggested_queries: Vec<String> = match (level.as_str(), style.as_str()) {
+        ("5.5", "folk") => vec!["Taylor Swift Love Story".into(), "Ed Sheeran Photograph".into()],
+        ("5.5", _) => vec!["Bruno Mars Count on Me".into(), "Ed Sheeran Perfect".into()],
+        ("7.5", "rock") => vec!["Coldplay Viva La Vida".into(), "Imagine Dragons Believer".into()],
+        ("7.5", _) => vec!["Adele Rolling in the Deep".into(), "Hozier Take Me to Church".into()],
+        (_, "rock") => vec!["Coldplay Yellow".into(), "OneRepublic Counting Stars".into()],
+        (_, "folk") => vec!["Vance Joy Riptide".into(), "Passenger Let Her Go".into()],
+        (_, "chill") => vec!["Lauv I Like Me Better".into(), "Billie Eilish Ocean Eyes".into()],
+        _ => vec!["Adele Someone Like You".into(), "Charlie Puth See You Again".into()],
+    };
+
+    let ai_mode = state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .ai_mode
+        .clone();
+    if ai_mode != "off" {
+        let req = serde_json::json!({
+            "cmd": "onboard",
+            "level": level,
+            "style": style,
+        });
+        if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
+            if let Some(msg) = resp.get("reply").and_then(|v| v.as_str()) {
+                if !msg.trim().is_empty() {
+                    return OnboardReply {
+                        message: format!("🤖 Singo：{}\n点击下方歌曲即可直接搜索入库：", msg.trim()),
+                        suggested_queries,
+                    };
+                }
+            }
+        }
+    }
+
+    OnboardReply {
+        message: format!(
+            "🎵 Singo 已按你的「雅思 {} · {}」偏好挑好起步歌单，点击下方按钮即可搜歌入库：",
+            level, style
+        ),
+        suggested_queries,
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) {
+    state.lock().unwrap().audio.close();
+    app.exit(0);
+}
+
+#[tauri::command]
+fn toggle_lyrics_window(app: tauri::AppHandle) -> bool {
+    if let Some(win) = app.get_webview_window("lyrics") {
+        let vis = win.is_visible().unwrap_or(false);
+        if vis {
+            let _ = win.hide();
+            return false;
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn open_chat_tab(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("lyrics") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("switch-card-tab", "chat");
+}
+
+#[tauri::command]
+fn bot_command(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    ai: State<'_, Mutex<AiWorkerState>>,
+    cmd: String,
+) -> BotReply {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return BotReply {
+            reply: "请输入指令，例如：推荐 / 讲这句 / 常查词 / 搜 Adele".into(),
+            action_song_idx: None,
+            songs_updated: false,
+        };
+    }
+
+    if trimmed.starts_with("搜 ") || trimmed.to_lowercase().starts_with("search ") {
+        let query = trimmed
+            .trim_start_matches("搜 ")
+            .trim_start_matches("search ")
+            .trim()
+            .to_string();
+        let (base_dir, use_ai) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.base_dir.clone(), st.settings.ai_mode != "off")
+        };
+        let script = base_dir.join("backend").join("cli_ingest.py");
+        let mut cmd_proc = Command::new("python");
+        cmd_proc.arg(&script);
+        if !use_ai {
+            cmd_proc.arg("--no-ai");
+        }
+        cmd_proc.arg(&query).creation_flags(0x08000000);
+        let output = cmd_proc.output();
+        return match output {
+            Ok(out) => {
+                let s = String::from_utf8_lossy(&out.stdout).to_string();
+                let last = s.lines().last().unwrap_or("").trim();
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(last) {
+                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                        let artist = v.get("artist").and_then(|a| a.as_str()).unwrap_or("").to_string();
+                        let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                        let mut st = state.lock().unwrap();
+                        st.songs = load_songs(&st.media_dir);
+                        let new_idx = st.songs.iter().position(|x| x.id == id);
+                        if let Some(i) = new_idx {
+                            st.load_song_inner(i, true);
+                        }
+                        let _ = app.emit("songs-updated", ());
+                        BotReply {
+                            reply: format!("✅ 已入库并开始播放：《{}》— {}", title, artist),
+                            action_song_idx: new_idx,
+                            songs_updated: true,
+                        }
+                    } else {
+                        let err = v.get("error").and_then(|e| e.as_str()).unwrap_or("入库失败");
+                        BotReply {
+                            reply: format!("❌ 搜歌失败：{}", err),
+                            action_song_idx: None,
+                            songs_updated: false,
+                        }
+                    }
+                } else {
+                    BotReply {
+                        reply: format!("❌ 搜歌脚本返回异常：{}", last),
+                        action_song_idx: None,
+                        songs_updated: false,
+                    }
+                }
+            }
+            Err(e) => BotReply {
+                reply: format!("❌ 无法启动搜歌助手：{}", e),
+                action_song_idx: None,
+                songs_updated: false,
+            },
+        };
+    }
+
+    let mut st = state.lock().unwrap();
+    if trimmed.contains("推荐") {
+        let target = if trimmed.contains("7") {
+            "7.5"
+        } else if trimmed.contains("6") {
+            "6.5"
+        } else {
+            ""
+        };
+        if let Some((rec, reason)) = recommend_song(&st.songs, &st.log, target) {
+            let rec_id = rec.id.clone();
+            let title = rec.title.clone();
+            let artist = rec.artist.clone();
+            let badge = rec.level_badge();
+            let grammar = rec.grammar_focus.clone();
+            if let Some(idx) = st.songs.iter().position(|x| x.id == rec_id) {
+                let msg = format!(
+                    "✨ 为你推荐：《{}》— {} ({})\n💡 {}\n🎯 语法重点：{}\n已自动为你切歌并播放。",
+                    title,
+                    artist,
+                    badge,
+                    reason,
+                    if grammar.is_empty() { "实用地道口语" } else { &grammar }
+                );
+                st.load_song_inner(idx, true);
+                return BotReply {
+                    reply: msg,
+                    action_song_idx: Some(idx),
+                    songs_updated: false,
+                };
+            }
+        }
+    }
+
+    if trimmed.contains("随机") {
+        if !st.songs.is_empty() {
+            let next = st.current_idx.map(|i| (i + 1) % st.songs.len()).unwrap_or(0);
+            let title = st.songs[next].title.clone();
+            st.load_song_inner(next, true);
+            return BotReply {
+                reply: format!("🔀 已切换至：《{}》", title),
+                action_song_idx: Some(next),
+                songs_updated: false,
+            };
+        }
+    }
+
+    if trimmed.contains("讲这句") || trimmed.contains("解释") || trimmed.contains("语法") {
+        if let Some(i) = st.current_idx {
+            let line_idx = st.active_line_idx;
+            if let Some(song) = st.songs.get(i) {
+                if let Some(line) = song.analysis.lines.get(line_idx) {
+                    let expl = explain_line_fast(line, &song.grammar_focus);
+                    return BotReply {
+                        reply: expl,
+                        action_song_idx: None,
+                        songs_updated: false,
+                    };
+                }
+            }
+        }
+        return BotReply {
+            reply: "当前没有正在播放的歌词句。".into(),
+            action_song_idx: None,
+            songs_updated: false,
+        };
+    }
+
+    if trimmed.contains("常查") || trimmed.contains("生词") || trimmed.contains("记录") {
+        let top = st.log.top_words(6);
+        let msg = if top.is_empty() {
+            "📖 还没有生词记录。鼠标悬停歌词里的任何单词，我会自动帮你记住！".into()
+        } else {
+            let items: Vec<String> = top
+                .iter()
+                .map(|w| format!("• {} ({}次) {}", w.word, w.count, w.zh))
+                .collect();
+            format!("📖 你最常查的单词：\n{}", items.join("\n"))
+        };
+        return BotReply {
+            reply: msg,
+            action_song_idx: None,
+            songs_updated: false,
+        };
+    }
+
+    let (song_title, line_text, ai_mode) = {
+        let s_title = st
+            .current_idx
+            .and_then(|i| st.songs.get(i))
+            .map(|s| format!("{} — {}", s.title, s.artist))
+            .unwrap_or_default();
+        let l_txt = st
+            .current_idx
+            .and_then(|i| st.songs.get(i))
+            .and_then(|s| s.analysis.lines.get(st.active_line_idx))
+            .map(|l| l.raw_text.clone())
+            .unwrap_or_default();
+        (s_title, l_txt, st.settings.ai_mode.clone())
+    };
+    drop(st);
+
+    if ai_mode == "off" {
+        return BotReply {
+            reply: "当前已设为「关闭 AI（低配兼容）」。可使用快捷按钮「推荐 / 讲这句 / 常查词 / 搜 歌名」，或在 ⚙️ 设置中开启按需 AI。".into(),
+            action_song_idx: None,
+            songs_updated: false,
+        };
+    }
+
+    let req = serde_json::json!({
+        "cmd": "chat",
+        "query": trimmed,
+        "song": song_title,
+        "line": line_text,
+    });
+    if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
+        if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()) {
+            return BotReply {
+                reply: reply.to_string(),
+                action_song_idx: None,
+                songs_updated: false,
+            };
+        }
+    }
+
+    BotReply {
+        reply: "你可以对我说：「推荐」「讲这句」「常查词」「随机」或「搜 歌名」（内置 AI 模型正在加载中）。".into(),
+        action_song_idx: None,
+        songs_updated: false,
+    }
+}
+
+fn resolve_base_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut cur = dir;
+            for _ in 0..6 {
+                if cur.join("media").join("library.json").exists() {
+                    return cur.to_path_buf();
+                }
+                if let Some(p) = cur.parent() {
+                    cur = p;
+                }
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf())
+}
+
+fn main() {
+    let base_dir = resolve_base_dir();
+    let app_state = AppState::new(base_dir.clone());
+    let ai_state = AiWorkerState::new(base_dir);
+
+    tauri::Builder::default()
+        .manage(Mutex::new(app_state))
+        .manage(Mutex::new(ai_state))
+        .setup(|app| {
+            let i_bot = MenuItem::with_id(app, "toggle_bot", "显示 / 隐藏 Singo", true, None::<&str>)?;
+            let i_lyr = MenuItem::with_id(app, "toggle_lyrics", "显示 / 隐藏 歌词窗", true, None::<&str>)?;
+            let i_chat = MenuItem::with_id(app, "toggle_chat", "打开 Singo 对话", true, None::<&str>)?;
+            let i_play = MenuItem::with_id(app, "toggle_play", "播放 / 暂停", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let i_quit = MenuItem::with_id(app, "quit", "彻底退出 SingLingo", true, None::<&str>)?;
+
+            let menu = MenuBuilder::new(app)
+                .items(&[&i_bot, &i_lyr, &i_chat, &i_play, &sep, &i_quit])
+                .build()?;
+
+            let _tray = TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("SingLingo · Singo 英语歌词伴学")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "toggle_bot" => {
+                        if let Some(w) = app.get_webview_window("bot") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                    "toggle_lyrics" => {
+                        if let Some(w) = app.get_webview_window("lyrics") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                    "toggle_chat" => {
+                        if let Some(w) = app.get_webview_window("lyrics") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app.emit("switch-card-tab", "chat");
+                    }
+                    "toggle_play" => {
+                        if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
+                            let mut st = st_m.lock().unwrap();
+                            st.paused_by_hover = false;
+                            if st.audio.is_playing {
+                                st.audio.pause();
+                            } else if st.audio.length_ms > 0 {
+                                st.audio.resume();
+                            } else if !st.songs.is_empty() {
+                                st.load_song_inner(0, true);
+                            }
+                            let snap = st.snapshot(is_lyrics_visible(app));
+                            let _ = app.emit("state-changed", snap);
+                        }
+                    }
+                    "quit" => {
+                        if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
+                            st_m.lock().unwrap().audio.close();
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("bot") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                })
+                .build(app)?;
+
+            // Position Bot and Lyrics side-by-side without overlap on startup
+            if let Some(bot_win) = app.get_webview_window("bot") {
+                if let Ok(Some(mon)) = bot_win.current_monitor() {
+                    let sf = mon.scale_factor();
+                    let sw = (mon.size().width as f64 / sf) as i32;
+                    let sh = (mon.size().height as f64 / sf) as i32;
+                    let mp = mon.position();
+                    let mx = (mp.x as f64 / sf) as i32;
+                    let my = (mp.y as f64 / sf) as i32;
+
+                    let bot_x = mx + (sw / 2) - 350;
+                    let bot_y = my + (sh / 2) - 132;
+                    let lyr_x = bot_x + 284;
+                    let lyr_y = my + (sh / 2) - 235;
+
+                    let _ = bot_win.set_position(tauri::Position::Logical(
+                        tauri::LogicalPosition::new(bot_x as f64, bot_y as f64),
+                    ));
+                    if let Some(lyr_win) = app.get_webview_window("lyrics") {
+                        let _ = lyr_win.set_position(tauri::Position::Logical(
+                            tauri::LogicalPosition::new(lyr_x as f64, lyr_y as f64),
+                        ));
+                        let _ = lyr_win.show();
+                    }
+                }
+                let _ = bot_win.show();
+                let _ = bot_win.set_focus();
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_songs,
+            get_state,
+            load_song,
+            toggle_play,
+            pause_for_hover,
+            resume_from_hover,
+            seek_ms,
+            seek_line,
+            prev_line,
+            next_line,
+            next_song,
+            set_volume,
+            toggle_loop_sentence,
+            lookup_word,
+            lookup_word_ai,
+            bot_command,
+            toggle_lyrics_window,
+            open_chat_tab,
+            get_settings,
+            save_settings,
+            get_quiz_question,
+            finish_quiz,
+            onboard_recommend,
+            quit_app,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

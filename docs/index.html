@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SingLingo · 用英语歌曲自然学英语</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(circle at 20% 20%, #1e1b4b 0%, #090d16 55%, #050811 100%);
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 16px;
+    }
+    .card {
+      max-width: 720px;
+      width: 100%;
+      padding: 40px 36px;
+      border-radius: 28px;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(24px);
+      border: 1px solid rgba(167, 139, 250, 0.28);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.22);
+      border: 1px solid rgba(165, 180, 252, 0.35);
+      color: #c7d2fe;
+      font-size: 12.5px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 40px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      background: linear-gradient(135deg, #fff 20%, #a5b4fc 65%, #f472b6 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 12px;
+    }
+    .sub {
+      font-size: 15.5px;
+      color: #cbd5e1;
+      line-height: 1.7;
+      max-width: 560px;
+      margin: 0 auto 28px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 14px;
+      margin-bottom: 30px;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 14px 28px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      box-shadow: 0 10px 28px rgba(99, 102, 241, 0.45);
+      transition: transform 0.18s, filter 0.18s;
+    }
+    .btn-primary:hover { transform: translateY(-2px); filter: brightness(1.1); }
+    .btn-sec {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 14px 22px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #e2e8f0;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: transform 0.18s, border-color 0.18s;
+    }
+    .btn-sec:hover { transform: translateY(-2px); border-color: #a5b4fc; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      text-align: left;
+      margin-bottom: 24px;
+    }
+    .feat {
+      padding: 16px;
+      border-radius: 16px;
+      background: rgba(30, 41, 59, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .feat h3 { font-size: 14px; color: #e9d5ff; margin-bottom: 6px; }
+    .feat p { font-size: 12.5px; color: #94a3b8; line-height: 1.55; }
+    .steps {
+      text-align: left;
+      padding: 16px 20px;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid rgba(129, 140, 248, 0.2);
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.8;
+    }
+    code {
+      background: rgba(99, 102, 241, 0.2);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #c7d2fe;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Windows 10 / 11 · 原生透明桌面浮窗 · 内置伴学助手 Singo</div>
+    <h1>SingLingo</h1>
+    <p class="sub">
+      在桌面上养一只会唱歌的小助手 <strong>Singo</strong>：边听英文歌边看双模式悬浮歌词，悬停单词按当前句意即时解析，换歌间隙主动帮你复习生词。
+    </p>
+
+    <div class="actions">
+      <a class="btn-primary" href="https://github.com/vinz-astudio/SingLingo/releases/latest/download/SingLingo.exe">
+        ⬇ 一键下载 Windows 版 (SingLingo.exe)
+      </a>
+      <a class="btn-sec" href="https://github.com/vinz-astudio/SingLingo/releases/latest">
+        查看 Release 说明
+      </a>
+    </div>
+
+    <div class="grid">
+      <div class="feat">
+        <h3>🎧 透明唱歌浮窗</h3>
+        <p>真透明无边框 Singo 精灵，环绕弧形进度条与音量条，收进托盘可后台持续播放。</p>
+      </div>
+      <div class="feat">
+        <h3>💡 按句意悬停查词</h3>
+        <p>悬停 200ms 自动暂停，识别前后多词短语搭配与拟声词，结合本句语境解释。</p>
+      </div>
+      <div class="feat">
+        <h3>📝 生词主动小考</h3>
+        <p>在换歌间隙或空闲时轻度出题巩固生词，支持按需调用本地 AI 或低配零 AI 运行。</p>
+      </div>
+    </div>
+
+    <div class="steps">
+      <strong>使用步骤（30 秒上手）：</strong><br />
+      1. 下载项目源码压缩包或克隆仓库，将 <code>SingLingo.exe</code> 放在根目录。<br />
+      2. 如需<strong>联网搜歌</strong>与<strong>内置本地 AI</strong>，双击运行 <code>setup_env.bat</code> 一键配置。<br />
+      3. 双击 <code>SingLingo.exe</code>，首次打开时 <strong>Singo</strong> 会根据你的英语等级与曲风偏好引导搜索第一首歌！
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>SingLingo · 歌词与对话</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="lyricsCard" class="lyrics-card">
+    <div class="drag-pill-bar" data-tauri-drag-region title="按住此处或卡片空白处拖拽移动"></div>
+    <div class="lyrics-header" data-tauri-drag-region>
+      <div class="tab-group">
+        <button id="tabLyrics" class="tab-btn active">📜 歌词</button>
+        <button id="tabChat" class="tab-btn">💬 对话</button>
+      </div>
+      <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
+      <select id="ieltsFilter" class="glass-select">
+        <option value="ALL">全部</option>
+        <option value="5.5">5.5</option>
+        <option value="6.5">6.5</option>
+        <option value="7.5">7.5</option>
+      </select>
+      <select id="songSelect" class="glass-select song-select"></select>
+      <span id="compactTitle" class="compact-title" style="display:none;" data-tauri-drag-region></span>
+      <button id="btnSettings" class="icon-close" title="AI 与小考设置">⚙</button>
+      <button id="btnHideLyrics" class="icon-close" title="隐藏卡片">✕</button>
+    </div>
+
+    <!-- Settings Popover -->
+    <div id="settingsPopover" class="settings-popover" style="display:none;">
+      <div class="set-row">
+        <span>内置 AI 模式</span>
+        <select id="setAiMode" class="glass-select">
+          <option value="essential">按需轻量 (推荐)</option>
+          <option value="always">完整内置 AI</option>
+          <option value="off">关闭 AI (低配兼容)</option>
+        </select>
+      </div>
+      <label class="set-row" style="cursor:pointer;">
+        <span>生词主动小考</span>
+        <input id="setQuizEnabled" type="checkbox" checked />
+      </label>
+    </div>
+
+    <!-- Proactive Vocabulary Mini-Quiz Card -->
+    <div id="quizBox" class="quiz-box" style="display:none;">
+      <div class="quiz-head">
+        <span>📝 生词小考</span>
+        <button id="btnDisableQuiz" class="chip">关闭小考</button>
+      </div>
+      <div id="quizWord" class="quiz-word"></div>
+      <div id="quizMeta" class="quiz-meta"></div>
+      <div id="quizOptions" class="quiz-options"></div>
+      <div id="quizFeedback" class="quiz-feedback"></div>
+      <div class="quiz-actions">
+        <button id="btnQuizSkip" class="pill-btn play">继续</button>
+      </div>
+    </div>
+
+    <!-- Lyrics View -->
+    <div id="lyricsView" class="card-view">
+      <div id="grammarBanner" class="grammar-banner"></div>
+
+      <div id="lineFocusBox" class="line-focus-box" style="display:none;">
+        <div id="singingBadge" class="singing-badge">🎙 Bot 正在唱</div>
+        <div id="focusTokens" class="focus-tokens"></div>
+        <div id="nextPreview" class="next-preview"></div>
+      </div>
+
+      <div id="articleScroll" class="article-scroll"></div>
+
+      <div class="progress-row">
+        <span id="curTime" class="time-txt">00:00</span>
+        <input id="scrubBar" class="scrub-bar" type="range" min="0" max="1000" value="0" />
+        <span id="totTime" class="time-txt">00:00</span>
+        <div id="resizeGrip" class="resize-grip" title="拖拽调整大小">
+          <svg width="10" height="10" viewBox="0 0 10 10">
+            <line x1="2" y1="9" x2="9" y2="2" stroke="#94a3b8" stroke-width="1.4" stroke-linecap="round"/>
+            <line x1="6" y1="9" x2="9" y2="6" stroke="#94a3b8" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Integrated AI Chat View -->
+    <div id="chatView" class="card-view" style="display:none;">
+      <div class="chip-row">
+        <button class="chip" data-cmd="推荐">✨ 推荐</button>
+        <button class="chip" data-cmd="讲这句">💡 讲这句</button>
+        <button class="chip" data-cmd="常查词">📖 常查词</button>
+        <button class="chip" data-cmd="随机">🔀 随机</button>
+      </div>
+      <div id="chatMsgs" class="chat-msgs">
+        <div class="msg bot">嗨！我是 Singo（SingLingo 伴学助手）。点击上方快捷指令，或输入「搜 歌名」。</div>
+      </div>
+      <!-- Guided Onboarding Card (auto-shown when library is empty or via button) -->
+      <div id="onboardBox" class="onboard-box" style="display:none;">
+        <div class="onboard-title">🎵 欢迎来到 SingLingo！我是 Singo</div>
+        <div class="onboard-sub">选一下你的目标与喜好，我来为你匹配第一批英语歌：</div>
+        <div class="onboard-row">
+          <span>当前基础</span>
+          <select id="obLevel" class="glass-select">
+            <option value="5.5">四级 / 基础 (A2–B1)</option>
+            <option value="6.5" selected>六级 / 雅思 6.5 (B2–C1)</option>
+            <option value="7.5">高阶 / 雅思 7.5+ (C1)</option>
+          </select>
+        </div>
+        <div class="onboard-row">
+          <span>喜欢曲风</span>
+          <select id="obStyle" class="glass-select">
+            <option value="pop">流行抒情 Pop</option>
+            <option value="folk">民谣叙事 Folk</option>
+            <option value="rock">摇滚节奏 Rock</option>
+            <option value="chill">R&B / Chill</option>
+          </select>
+        </div>
+        <button id="btnObGo" class="pill-btn play" style="width:100%;">✨ 让 Singo 为我推荐并搜歌</button>
+      </div>
+      <div class="chat-input-row">
+        <input id="chatInput" class="chat-input" placeholder="推荐 / 讲这句 / 搜 Adele..." />
+        <button id="btnSend" class="pill-btn play">发送</button>
+        <div id="chatResizeGrip" class="resize-grip" title="拖拽调整大小">
+          <svg width="10" height="10" viewBox="0 0 10 10">
+            <line x1="2" y1="9" x2="9" y2="2" stroke="#94a3b8" stroke-width="1.4" stroke-linecap="round"/>
+            <line x1="6" y1="9" x2="9" y2="6" stroke="#94a3b8" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="wordTooltip" class="word-tooltip">
+    <div class="tip-head">
+      <span id="tipWord" class="tip-word"></span>
+      <span id="tipPhon" class="tip-phon"></span>
+    </div>
+    <div id="tipPhrase" class="tip-phrase" style="display:none;"></div>
+    <div id="tipZh" class="tip-zh"></div>
+    <div id="tipContext" class="tip-context" style="display:none;"></div>
+    <div id="tipEn" class="tip-en"></div>
+  </div>
+
+  <script src="lyrics.js"></script>
+</body>
+</html>

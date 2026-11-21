@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>SingLingo · Singo</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="orb-stage">
+    <!-- Hover-only floating song micro-pill + close -->
+    <div class="hover-hud">
+      <div class="micro-pill" data-tauri-drag-region>
+        <span id="statusDot" class="status-dot"></span>
+        <span id="songTitle" class="micro-title" data-tauri-drag-region>SingLingo</span>
+      </div>
+      <button id="btnClose" class="micro-close" title="最小化到托盘后台（右键托盘图标可彻底退出）">✕</button>
+    </div>
+
+    <!-- Circular Arc Controls Layer (Left = Progress, Right = Volume) -->
+    <svg id="arcHud" class="arc-hud" viewBox="0 0 264 264" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="progGrad" x1="0%" y1="100%" x2="0%" y2="0%">
+          <stop offset="0%" stop-color="#6366f1" />
+          <stop offset="100%" stop-color="#38bdf8" />
+        </linearGradient>
+        <linearGradient id="volGrad" x1="0%" y1="100%" x2="0%" y2="0%">
+          <stop offset="0%" stop-color="#8b5cf6" />
+          <stop offset="100%" stop-color="#f472b6" />
+        </linearGradient>
+      </defs>
+      <!-- Left Progress Arc Track + Fill + Hitbox -->
+      <path id="progTrack" class="arc-track" fill="none" />
+      <path id="progFill" class="arc-fill" stroke="url(#progGrad)" fill="none" />
+      <circle id="progThumb" class="arc-thumb" r="4.5" fill="#7dd3fc" />
+      <path id="progHit" class="arc-hit" fill="none"><title>拖拽调节歌曲进度</title></path>
+
+      <!-- Right Volume Arc Track + Fill + Hitbox -->
+      <path id="volTrack" class="arc-track" fill="none" />
+      <path id="volFill" class="arc-fill" stroke="url(#volGrad)" fill="none" />
+      <circle id="volThumb" class="arc-thumb" r="4.5" fill="#f9a8d4" />
+      <path id="volHit" class="arc-hit" fill="none"><title>拖拽调节音量</title></path>
+    </svg>
+
+    <!-- Centerpiece: Pure Floating Singing AI Bot -->
+    <div id="botWrap" class="bot-wrap" title="拖拽移动 · 点击打开 AI 对话">
+      <div class="bot-aura"></div>
+      <span class="note note-1">♪</span>
+      <span class="note note-2">♫</span>
+
+      <svg class="bot-svg" viewBox="0 0 124 118" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="bodyGrad" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#818cf8" />
+            <stop offset="55%" stop-color="#4f46e5" />
+            <stop offset="100%" stop-color="#1e1b4b" />
+          </radialGradient>
+          <linearGradient id="visorGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#0f172a" />
+            <stop offset="100%" stop-color="#1e293b" />
+          </linearGradient>
+          <linearGradient id="phoneGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#c4b5fd" />
+            <stop offset="100%" stop-color="#7c3aed" />
+          </linearGradient>
+          <linearGradient id="eqGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#67e8f9" />
+            <stop offset="100%" stop-color="#c084fc" />
+          </linearGradient>
+        </defs>
+
+        <g id="eqRing"></g>
+
+        <g class="bot-head-group">
+          <line x1="62" y1="24" x2="62" y2="13" stroke="#a5b4fc" stroke-width="2.5" stroke-linecap="round" />
+          <circle cx="62" cy="11" r="4" fill="#67e8f9" />
+          <path d="M 27 59 A 35 35 0 0 1 97 59" fill="none" stroke="url(#phoneGrad)" stroke-width="4.5" stroke-linecap="round" />
+          <rect x="20" y="50" width="11" height="22" rx="5.5" fill="url(#phoneGrad)" />
+          <rect x="93" y="50" width="11" height="22" rx="5.5" fill="url(#phoneGrad)" />
+          <circle cx="62" cy="59" r="32" fill="url(#bodyGrad)" stroke="rgba(221,214,254,0.65)" stroke-width="1.6" />
+          <ellipse cx="50" cy="39" rx="14" ry="6" fill="rgba(255,255,255,0.18)" transform="rotate(-18 50 39)" />
+          <rect x="37" y="45" width="50" height="31" rx="14" fill="url(#visorGrad)" stroke="rgba(165,180,252,0.35)" stroke-width="1.2" />
+
+          <g class="eyes-idle">
+            <circle cx="50" cy="57" r="4" fill="#67e8f9" />
+            <circle cx="74" cy="57" r="4" fill="#67e8f9" />
+            <circle cx="48.8" cy="55.5" r="1.4" fill="#ffffff" />
+            <circle cx="72.8" cy="55.5" r="1.4" fill="#ffffff" />
+          </g>
+          <g class="eyes-sing" fill="none" stroke="#67e8f9" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 45 58 Q 50 52 55 58" />
+            <path d="M 69 58 Q 74 52 79 58" />
+          </g>
+
+          <ellipse cx="43" cy="64" rx="3.5" ry="2" fill="rgba(244,114,182,0.4)" />
+          <ellipse cx="81" cy="64" rx="3.5" ry="2" fill="rgba(244,114,182,0.4)" />
+
+          <path class="mouth-idle" d="M 56 68 Q 62 72 68 68" fill="none" stroke="#c7d2fe" stroke-width="2.2" stroke-linecap="round" />
+          <ellipse class="mouth-sing" cx="62" cy="69" rx="5.5" ry="4.5" fill="#f472b6" stroke="#fbcfe8" stroke-width="1.2" />
+        </g>
+      </svg>
+    </div>
+
+    <!-- Orbital Glass Droplets (Distinct SVG Icons) -->
+    <button id="btnPrevLine" class="drop-btn pos-l1" title="上一句">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="18 15 12 9 6 15"></polyline>
+      </svg>
+    </button>
+    <button id="btnLoop" class="drop-btn pos-l2" title="单句循环">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="17 1 21 5 17 9"></polyline>
+        <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+        <polyline points="7 23 3 19 7 15"></polyline>
+        <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+      </svg>
+    </button>
+    <button id="btnPlay" class="drop-btn hero pos-b1" title="播放 / 暂停">▶</button>
+    <button id="btnLyrics" class="drop-btn lyrics-on pos-b2" title="独立歌词窗">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <line x1="4" y1="7" x2="20" y2="7"></line>
+        <line x1="4" y1="12" x2="16" y2="12"></line>
+        <line x1="4" y1="17" x2="12" y2="17"></line>
+      </svg>
+    </button>
+    <button id="btnNextLine" class="drop-btn pos-r1" title="下一句">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 9 12 15 18 9"></polyline>
+      </svg>
+    </button>
+    <button id="btnNextSong" class="drop-btn pos-r2" title="下一首">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+        <polygon points="5 4 15 12 5 20 5 4"></polygon>
+        <rect x="17" y="5" width="2.5" height="14" rx="1"></rect>
+      </svg>
+    </button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
