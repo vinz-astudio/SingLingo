@@ -12,7 +12,8 @@ let lastRenderedSongIdx = -1;
 let lastRenderedLineIdx = -1;
 
 let activeTab = "lyrics"; // "lyrics" | "chat" | "settings"
-let currentAiMode = "essential";
+let currentAiMode = "off";
+let aiCapability = "off";
 
 const tabLyrics = document.getElementById("tabLyrics");
 const tabChat = document.getElementById("tabChat");
@@ -37,6 +38,15 @@ const totTime = document.getElementById("totTime");
 const scrubBar = document.getElementById("scrubBar");
 const tooltip = document.getElementById("wordTooltip");
 const btnSend = document.getElementById("btnSend");
+const conversationInput = document.getElementById("conversationInput");
+const studyToolForm = document.getElementById("studyToolForm");
+const guidedAi = document.getElementById("guidedAi");
+const localLyricHelp = document.querySelector('[data-cmd="讲这句"]');
+const aiStatus = document.getElementById("aiStatus");
+const retryAi = document.getElementById("retryAi");
+const studyTool = document.getElementById("studyTool");
+const studyToolInput = document.getElementById("studyToolInput");
+const btnStudyTool = document.getElementById("btnStudyTool");
 const clearChat = document.getElementById("clearChat");
 const chatStorageKey = "singlingo.chat.v1";
 let chatBusy = false;
@@ -59,7 +69,10 @@ function setTab(tab) {
   chatView.style.display = tab === "chat" ? "flex" : "none";
   settingsView.style.display = tab === "settings" ? "flex" : "none";
   updateChromeForHeight();
-  if (tab === "chat") chatInput.focus();
+  if (tab === "chat") {
+    (aiCapability === "conversation" ? chatInput : studyToolInput).focus();
+    refreshAiStatus();
+  }
   if (tab === "settings") loadSettingsIntoUi();
 }
 
@@ -68,28 +81,43 @@ tabChat.addEventListener("click", () => setTab("chat"));
 tabSettings.addEventListener("click", () => setTab("settings"));
 
 function appendMsg(text, isUser, queries = []) {
-  const div = document.createElement("div");
-  div.className = `msg ${isUser ? "user" : "bot"}`;
-  div.textContent = text;
-  addSearchButtons(div, queries);
-  chatMsgs.appendChild(div);
+  const message = document.createElement("div");
+  message.className = `msg ${isUser ? "user" : "bot"}`;
+  const body = document.createElement("div");
+  body.className = "msg-body";
+  body.textContent = text;
+  message.appendChild(body);
+  addReplyActions(message, queries);
+  chatMsgs.appendChild(message);
   chatMsgs.scrollTop = chatMsgs.scrollHeight;
-  return div;
+  return { message, body };
 }
 
-function addSearchButtons(message, queries) {
-  if (!Array.isArray(queries) || !queries.length) return;
+function addReplyActions(message, queries, importId) {
   const wrap = document.createElement("div");
-  wrap.className = "chip-row";
-  for (const query of queries) {
-    if (typeof query !== "string") continue;
+  wrap.className = "chip-row reply-actions";
+  for (const query of Array.isArray(queries) ? queries : []) {
+    if (typeof query !== "string" || !query.trim()) continue;
     const button = document.createElement("button");
     button.className = "chip";
-    button.textContent = `搜 ${query}`;
-    button.addEventListener("click", () => sendBotCmd(`搜 ${query}`));
+    const kind = query.includes(" - ") ? "import" : "search";
+    button.textContent = `${kind === "import" ? "入库" : "搜歌"} ${query}`;
+    button.addEventListener("click", () => sendBotCmd(query, kind));
     wrap.appendChild(button);
   }
-  message.appendChild(wrap);
+  if (typeof importId === "number") {
+    const button = document.createElement("button");
+    button.className = "chip";
+    button.dataset.chatConfirm = "";
+    button.textContent = "确认入库";
+    button.addEventListener("click", () => {
+      if (chatBusy || !chatMsgs.contains(button)) return;
+      button.disabled = true;
+      sendBotCmd("确认入库", undefined, importId);
+    });
+    wrap.appendChild(button);
+  }
+  if (wrap.childElementCount) message.appendChild(wrap);
 }
 
 for (const turn of chatHistory) {
@@ -111,25 +139,41 @@ clearChat.addEventListener("click", () => {
 });
 
 function submitChatInput() {
-  if (chatBusy) return;
+  if (chatBusy || aiCapability !== "conversation") return;
   const text = chatInput.value;
   chatInput.value = "";
-  sendBotCmd(text);
+  sendBotCmd(text, "conversation");
 }
 
-async function sendBotCmd(cmd) {
+async function sendBotCmd(cmd, kind, importId) {
   const text = cmd.trim();
   if (!text || chatBusy) return;
   chatBusy = true;
   btnSend.disabled = true;
+  btnStudyTool.disabled = true;
+  guidedAi.disabled = true;
   clearChat.disabled = true;
   appendMsg(text, true);
-  const waitMsg = appendMsg("Singo 正在处理…", false);
+  const { message, body } = appendMsg("Singo 正在处理…", false);
   try {
-    const history = chatHistory.slice(-4).map(({ question, answer }) => ({ question, answer }));
-    const res = await invoke("bot_command", { cmd: text, history });
-    waitMsg.textContent = res.reply;
-    addSearchButtons(waitMsg, res.suggested_queries);
+    const history = chatHistory.slice(-8).map(({ question, answer, queries }) => ({
+      question, answer, queries: Array.isArray(queries) ? queries.filter((query) => typeof query === "string") : [],
+    }));
+    let res;
+    if (importId !== undefined) {
+      res = await invoke("confirm_chat_import", { importId });
+    } else if (kind === "search") {
+      res = await invoke("search_songs", { query: text });
+    } else if (kind === "import") {
+      res = await invoke("import_song_candidate", { query: text });
+    } else if (kind === "guided") {
+      res = await invoke("explain_current_lyric");
+    } else {
+      res = await invoke("bot_command", { cmd: kind === "lookup" ? `查词 ${text}` : text, history });
+    }
+    body.textContent = res.reply;
+    addReplyActions(message, res.suggested_queries, res.pending_import_id);
+    chatMsgs.scrollTop = chatMsgs.scrollHeight;
     chatHistory = [...chatHistory, { question: text, answer: res.reply, queries: res.suggested_queries }].slice(-40);
     try {
       localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory));
@@ -137,16 +181,32 @@ async function sendBotCmd(cmd) {
       // Keep the conversation available in this session.
     }
   } catch (err) {
-    waitMsg.textContent = "❌ 请求异常，请确认 Python 环境或设置。";
+    body.textContent = "请求未完成，请重试。";
   } finally {
+    if (kind === "conversation" || kind === "guided") await refreshAiStatus();
     chatBusy = false;
     btnSend.disabled = false;
+    btnStudyTool.disabled = false;
+    guidedAi.disabled = false;
     clearChat.disabled = false;
+    updateLyricHelpActions();
   }
 }
 
-document.querySelectorAll(".chip").forEach((c) => {
+document.querySelectorAll(".chip[data-cmd]").forEach((c) => {
   c.addEventListener("click", () => sendBotCmd(c.dataset.cmd));
+});
+guidedAi.addEventListener("click", () => sendBotCmd("AI 讲这句", "guided"));
+studyTool.addEventListener("change", () => {
+  studyToolInput.placeholder = studyTool.value === "search" ? "歌名或歌手" : "英文单词或短语";
+  studyToolInput.setAttribute("aria-label", studyToolInput.placeholder);
+});
+studyToolForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (chatBusy || studyToolForm.hidden || !studyToolInput.value.trim()) return;
+  const text = studyToolInput.value;
+  studyToolInput.value = "";
+  sendBotCmd(text, studyTool.value);
 });
 btnSend.addEventListener("click", submitChatInput);
 chatInput.addEventListener("keydown", (e) => {
@@ -164,9 +224,46 @@ const quizFeedback = document.getElementById("quizFeedback");
 
 let quizVisible = false;
 
+function showAiStatus(capability) {
+  const activeInput = document.activeElement;
+  aiCapability = capability;
+  conversationInput.hidden = capability !== "conversation";
+  studyToolForm.hidden = capability === "conversation";
+  guidedAi.hidden = capability !== "guided" && capability !== "conversation";
+  if (capability === "conversation" && activeInput === studyToolInput) chatInput.focus();
+  if (capability !== "conversation" && activeInput === chatInput) studyToolInput.focus();
+  guidedAi.textContent = currentAiMode === "api" ? "用 API 讲这句" : "AI 讲这句";
+  tabChat.textContent = capability === "conversation" ? "对话" : "伴学";
+  if (capability !== "conversation") {
+    chatInput.value = "";
+    chatMsgs.querySelectorAll("[data-chat-confirm]").forEach((button) => { button.disabled = true; });
+  }
+  retryAi.hidden = !["missing", "failed"].includes(capability);
+  aiStatus.textContent = {
+    off: "轻量伴学已启用。",
+    checking: "正在检查所选模式…",
+    guided: "已读取 API 配置，首次讲解时连接。",
+    conversation: "检测到 4B 对话模型，可用英语对话和曲库请求。",
+    missing: currentAiMode === "api" ? "API 未配置。设置服务地址、模型和密钥后重启。" : "模型或运行环境缺失，当前使用轻量伴学。",
+    failed: "上次 AI 调用失败，当前使用轻量伴学。",
+  }[capability] || "当前使用轻量伴学。";
+}
+
+async function refreshAiStatus(retry = false) {
+  const mode = currentAiMode;
+  const status = await invoke("singo_capability", { retry }).catch(() => "failed");
+  if (mode === currentAiMode) showAiStatus(status);
+}
+
+retryAi.addEventListener("click", () => {
+  showAiStatus("checking");
+  refreshAiStatus(true);
+});
+
 async function loadSettingsIntoUi() {
-  const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
-  currentAiMode = s.ai_mode || "essential";
+  await settingsWrites.catch(() => {});
+  const s = await invoke("get_settings").catch(() => ({ ai_mode: "off", quiz_enabled: true }));
+  currentAiMode = s.ai_mode || "off";
   setQuizEnabled.checked = s.quiz_enabled !== false;
   studyLevel.value = s.study_level || "";
   studyStyle.value = s.study_style || "";
@@ -176,20 +273,33 @@ async function loadSettingsIntoUi() {
     r.checked = r.value === currentAiMode;
     r.closest(".set-card")?.classList.toggle("selected", r.checked);
   });
+  await refreshAiStatus();
 }
+
+let settingsWrites = Promise.resolve();
 
 async function persistSettings() {
   const checkedRadio = document.querySelector('input[name="aiModeRadio"]:checked');
-  currentAiMode = checkedRadio ? checkedRadio.value : "essential";
+  const selected = checkedRadio ? checkedRadio.value : "off";
+  if (selected !== currentAiMode) showAiStatus("checking");
+  currentAiMode = selected;
   document.querySelectorAll(".set-card").forEach((c) => {
     c.classList.toggle("selected", c.dataset.mode === currentAiMode);
   });
-  await invoke("save_settings", {
-    aiMode: currentAiMode,
-    quizEnabled: setQuizEnabled.checked,
-    studyLevel: studyLevel.value,
-    studyStyle: studyStyle.value,
-  }).catch(() => {});
+  try {
+    const values = {
+      aiMode: selected,
+      quizEnabled: setQuizEnabled.checked,
+      studyLevel: studyLevel.value,
+      studyStyle: studyStyle.value,
+    };
+    const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
+    settingsWrites = write;
+    await write;
+    if (selected === currentAiMode) await refreshAiStatus();
+  } catch {
+    await loadSettingsIntoUi();
+  }
 }
 
 document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
@@ -368,32 +478,6 @@ function attachWordHover(el, tok, line, tokIdx, container) {
         tipContext.textContent = res.context_note;
         tipContext.style.display = "block";
       }
-
-      if (tok.kind !== "onomatopoeia" && line.raw_text) {
-        if (currentAiMode === "always" && !res.phrase_match) {
-          if (!res.context_note) {
-            tipContext.textContent = "🤖 Singo 正在按当前歌词句意解析…";
-            tipContext.style.display = "block";
-          }
-          const hoverToken = `${tok.text}|${line.raw_text}`;
-          el.dataset.activeHover = hoverToken;
-          invoke("lookup_word_ai", {
-            word: tok.text,
-            lineText: line.raw_text,
-          }).then((aiNote) => {
-            if (tooltip.style.display === "block" && el.dataset.activeHover === hoverToken && aiNote) {
-              tipContext.textContent = `🤖 Singo 按当前歌词句意判断：${aiNote}`;
-              tipContext.style.display = "block";
-            }
-          }).catch(() => {});
-        } else if (!res.context_note) {
-          tipContext.textContent =
-            currentAiMode === "essential"
-              ? "⚡ 按需轻量模式：当前为词典+短语速查（如需按整句 AI 解析，可在「⚙ 设置」切为「完整内置 AI」）"
-              : "🪶 纯本地模式：未启用 AI 语境解析";
-          tipContext.style.display = "block";
-        }
-      }
     }, 200);
   });
 
@@ -468,8 +552,17 @@ function renderLineFocus(song) {
   nextPreview.textContent = next ? `Next: ${next.raw_text}` : "";
 }
 
+function updateLyricHelpActions() {
+  const line = songs[state.song_idx]?.analysis?.lines?.[state.active_line_idx]?.raw_text;
+  const available = Boolean(line?.trim());
+  guidedAi.disabled = !available || chatBusy;
+  localLyricHelp.disabled = !available || chatBusy;
+  guidedAi.title = localLyricHelp.title = available ? "" : "请先选一首有歌词的歌";
+}
+
 function applyState(s) {
   state = s;
+  updateLyricHelpActions();
   const song = s.song_idx !== null ? songs[s.song_idx] : null;
   if (s.song_idx !== lastRenderedSongIdx) {
     lastRenderedSongIdx = s.song_idx;

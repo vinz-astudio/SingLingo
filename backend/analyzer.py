@@ -2,7 +2,6 @@ import os
 import json
 import re
 from collections import Counter
-import spacy
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
@@ -41,8 +40,11 @@ def clean_lyric_line(text: str) -> str:
 
 class CEFRAnalyzer:
     def __init__(self):
+        import spacy
+
         print("Initializing CEFR Analyzer...")
-        self.nlp = spacy.load("en_core_web_lg", disable=["ner"])
+        pipeline = "en_core_web_lg" if spacy.util.is_package("en_core_web_lg") else "en_core_web_sm"
+        self.nlp = spacy.load(pipeline, disable=["ner"])
         self.words_db = {}
         self.phrases_db = []
         self._load_databases()

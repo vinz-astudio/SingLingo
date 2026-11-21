@@ -500,7 +500,7 @@ pub fn recommend_song<'a>(songs: &'a [Song], log: &StudyLog, keyword: &str) -> O
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_ai_mode")]
-    pub ai_mode: String, // "essential" | "always" | "off"
+    pub ai_mode: String,
     #[serde(default = "default_true")]
     pub quiz_enabled: bool,
     #[serde(default = "default_volume")]
@@ -512,7 +512,7 @@ pub struct AppSettings {
 }
 
 fn default_ai_mode() -> String {
-    "essential".to_string()
+    "off".to_string()
 }
 fn default_true() -> bool {
     true
@@ -536,10 +536,14 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn load(media_dir: &Path) -> Self {
         let p = media_dir.join("settings.json");
-        fs::read_to_string(&p)
+        let mut settings = fs::read_to_string(&p)
             .ok()
             .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !matches!(settings.ai_mode.as_str(), "off" | "advanced" | "api") {
+            settings.ai_mode = default_ai_mode();
+        }
+        settings
     }
 
     pub fn save(&self, media_dir: &Path) {
@@ -710,6 +714,8 @@ const PHRASE_COMBOS: &[(&[&str], &str)] = &[
     (&["sort", "of"], "有点儿；算是"),
     (&["because", "of"], "因为；由于"),
     (&["instead", "of"], "代替；而不是"),
+    (&["heard", "that"], "听说……；用于转述得到的消息，未说明消息来自谁"),
+    (&["breath", "away"], "在 take someone's breath away 中，整个短语表示让某人惊叹"),
 ];
 
 pub fn phrase_notes(text: &str) -> Vec<String> {

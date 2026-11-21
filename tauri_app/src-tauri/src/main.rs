@@ -10,9 +10,7 @@ use data::{
     AppSettings, ContextLookupResult, DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
 };
 use serde::Serialize;
-use singo::{track_text, ChatTurn};
-use std::collections::HashMap;
-use std::fs;
+use singo::{track_text, Action, ChatTurn, Recommendation};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -26,23 +24,49 @@ use tauri::{
 
 struct AiWorkerState {
     base_dir: PathBuf,
-    cache_path: PathBuf,
-    cache: HashMap<String, String>,
+    provider: String,
+    failed: bool,
     child: Option<(Child, ChildStdin, BufReader<ChildStdout>)>,
 }
 
 impl AiWorkerState {
     fn new(base_dir: PathBuf) -> Self {
-        let cache_path = base_dir.join("backend").join("data").join("ai_context_cache.json");
-        let cache = fs::read_to_string(&cache_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-            .unwrap_or_default();
         Self {
             base_dir,
-            cache_path,
-            cache,
+            provider: String::new(),
+            failed: false,
             child: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some((mut child, _, _)) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn select(&mut self, provider: &str) {
+        if self.provider != provider {
+            self.stop();
+            self.provider = provider.to_owned();
+            self.failed = false;
+        }
+    }
+
+    fn capability(&mut self, provider: &str) -> &'static str {
+        self.select(provider);
+        if provider == "off" {
+            return "off";
+        }
+        if self.failed {
+            return "failed";
+        }
+        let response = self.call_json(&serde_json::json!({ "cmd": "status" }));
+        match response.as_ref().and_then(|value| value["capability"].as_str()) {
+            Some("guided") if provider == "api" => "guided",
+            Some("conversation") if provider == "advanced" => "conversation",
+            _ => "missing",
         }
     }
 
@@ -54,6 +78,7 @@ impl AiWorkerState {
             }
             let mut cmd = Command::new("python");
             cmd.arg(&script)
+                .env("SINGO_PROVIDER", &self.provider)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -67,22 +92,17 @@ impl AiWorkerState {
         let (_, stdin, reader) = self.child.as_mut()?;
         let line = format!("{}\n", req.to_string());
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
-            self.child = None;
+            self.stop();
             return None;
         }
         let mut resp = String::new();
-        if reader.read_line(&mut resp).ok()? == 0 {
-            self.child = None;
+        if !matches!(reader.read_line(&mut resp), Ok(count) if count > 0) {
+            self.stop();
             return None;
         }
         serde_json::from_str::<serde_json::Value>(resp.trim()).ok()
     }
 
-    fn save_cache(&self) {
-        if let Ok(s) = serde_json::to_string_pretty(&self.cache) {
-            let _ = fs::write(&self.cache_path, s);
-        }
-    }
 }
 
 struct AppState {
@@ -100,6 +120,7 @@ struct AppState {
     log: StudyLog,
     settings: AppSettings,
     pending_quiz_resume: bool,
+    pending_chat_import: singo::PendingImport,
 }
 
 #[derive(Clone, Serialize)]
@@ -122,6 +143,8 @@ struct BotReply {
     songs_updated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     suggested_queries: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_import_id: Option<u64>,
 }
 
 impl BotReply {
@@ -131,6 +154,7 @@ impl BotReply {
             action_song_idx: None,
             songs_updated: false,
             suggested_queries: Vec::new(),
+            pending_import_id: None,
         }
     }
 
@@ -164,6 +188,7 @@ impl AppState {
             log,
             settings,
             pending_quiz_resume: false,
+            pending_chat_import: singo::PendingImport::default(),
         };
         if !st.songs.is_empty() {
             st.load_song_inner(0, false);
@@ -544,53 +569,60 @@ fn lookup_word(
 }
 
 #[tauri::command]
-async fn lookup_word_ai(
-    app: tauri::AppHandle,
-    word: String,
-    line_text: String,
-) -> String {
+async fn singo_capability(app: tauri::AppHandle, retry: bool) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode = app.state::<Mutex<AppState>>().lock().unwrap_or_else(|e| e.into_inner()).settings.ai_mode.clone();
+        let worker = app.state::<Mutex<AiWorkerState>>();
+        let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if retry {
+            worker.stop();
+            worker.failed = false;
+        }
+        worker.capability(&mode).to_owned()
+    }).await.unwrap_or_else(|_| "failed".into())
+}
+
+#[tauri::command]
+async fn explain_current_lyric(app: tauri::AppHandle) -> BotReply {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mode, line) = {
+            let state = app.state::<Mutex<AppState>>();
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.pending_chat_import.clear();
+            let line = st.current_idx.and_then(|i| st.songs.get(i))
+                .and_then(|song| song.analysis.lines.get(st.active_line_idx))
+                .map(|line| line.raw_text.clone());
+            (st.settings.ai_mode.clone(), line)
+        };
+        let Some(line) = line.filter(|line| !line.trim().is_empty()) else {
+            return BotReply::text("请先选一首有歌词的歌。");
+        };
+        let worker = app.state::<Mutex<AiWorkerState>>();
+        let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(worker.capability(&mode), "guided" | "conversation") {
+            return BotReply::text("当前 AI 无法处理歌词。可使用「本地讲解」或到设置检查。");
+        }
+        let req = serde_json::json!({ "cmd": "explain", "line": line });
+        if let Some(response) = worker.call_json(&req).filter(|r| r["ok"] == true) {
+            if let Some(reply) = response["reply"].as_str().filter(|s| !s.trim().is_empty()) {
+                return BotReply::text(format!("{reply}\n\nAI 生成 · 可对照原句核实"));
+            }
+        }
+        worker.failed = true;
+        BotReply::text("AI 未能完成这句讲解。可使用「本地讲解」，也可以到设置重试。")
+    }).await.unwrap_or_else(|_| BotReply::text("歌词讲解暂不可用。"))
+}
+
+#[tauri::command]
+async fn search_songs(app: tauri::AppHandle, query: String) -> BotReply {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<AppState>>();
-        let ai = app.state::<Mutex<AiWorkerState>>();
-        let (ai_mode, reference) = {
-            let st = state.lock().unwrap_or_else(|e| e.into_inner());
-            let normalized = word.trim().to_lowercase();
-            let reference = st.dict.get_local(&normalized, &normalized)
-                .or_else(|| st.dict.oxford.get(&normalized).cloned())
-                .map(|entry| format!("{} {}", entry.zh_explain, entry.definition));
-            (st.settings.ai_mode.clone(), reference)
-        };
-        if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
-            return String::new();
-        }
-        let key = format!("guided|{}|{}", word.trim().to_lowercase(), line_text.trim());
-        {
-            let st = ai.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(cached) = st.cache.get(&key) {
-                return cached.clone();
-            }
-        }
-        let req = serde_json::json!({
-            "cmd": "hover",
-            "word": word,
-            "line": line_text,
-            "reference": reference,
-        });
-        let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(resp) = st.call_json(&req) {
-            if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
-                let trimmed = ctx_txt.trim().to_string();
-                if !trimmed.is_empty() {
-                    st.cache.insert(key, trimmed.clone());
-                    st.save_cache();
-                    return trimmed;
-                }
-            }
-        }
-        String::new()
-    })
-    .await
-    .unwrap_or_default()
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.pending_chat_import.clear();
+        let base = st.base_dir.clone();
+        drop(st);
+        verified_search(&base, query.trim())
+    }).await.unwrap_or_else(|_| BotReply::text("搜歌暂不可用。"))
 }
 
 #[tauri::command]
@@ -608,7 +640,11 @@ fn save_settings(
     study_style: Option<String>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    st.settings.ai_mode = ai_mode.clone();
+    let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
+    if changed {
+        st.settings.ai_mode = ai_mode;
+        st.pending_chat_import.clear();
+    }
     st.settings.quiz_enabled = quiz_enabled;
     if let Some(level) = study_level.filter(|level| matches!(level.as_str(), "" | "A2" | "B1" | "B2" | "C1")) {
         st.settings.study_level = level;
@@ -619,12 +655,8 @@ fn save_settings(
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
     drop(st);
-    if ai_mode == "off" {
-        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((mut ch, _, _)) = aist.child.take() {
-            let _ = ch.kill();
-            let _ = ch.wait();
-        }
+    if changed {
+        ai.lock().unwrap_or_else(|e| e.into_inner()).select(&saved.ai_mode);
     }
     saved
 }
@@ -706,21 +738,48 @@ fn open_chat_tab(app: tauri::AppHandle) {
     let _ = app.emit("switch-card-tab", "chat");
 }
 
+static INGEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn valid_track_query(query: &str) -> bool {
+    !query.is_empty() && query.chars().count() <= 160
+        && !query.contains(['\n', '\r', '\0']) && !query.starts_with('-')
+}
+
+fn valid_track_selection(query: &str) -> bool {
+    valid_track_query(query) && query.split_once(" - ").is_some_and(|(artist, title)| {
+        !artist.trim().is_empty() && !title.trim().is_empty()
+    })
+}
+
+fn recent_track_candidates(history: &[ChatTurn]) -> Vec<String> {
+    history.iter().rev().take(8).find(|turn| !turn.queries.is_empty())
+        .into_iter().flat_map(|turn| &turn.queries).take(5)
+        .filter(|query| valid_track_selection(query))
+        .cloned().collect()
+}
+
 fn run_ingest_helper(
     app: &tauri::AppHandle,
     state: &State<'_, Mutex<AppState>>,
     query: &str,
+    play: bool,
 ) -> BotReply {
-    if query.is_empty() || query.chars().count() > 160 || query.contains(['\n', '\r', '\0']) || query.starts_with('-') {
+    if !valid_track_query(query) {
         return BotReply::text("请输入歌手或歌名，最多 160 个字符。");
     }
-    let (base_dir, use_ai) = {
+    let _ingest = INGEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base_dir = {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(index) = st.songs.iter().position(|song| {
             let names = [track_text(&song.artist, &song.title), format!("{} {}", song.artist, song.title)];
-            song.mp3_path(&st.media_dir).is_some() && names.iter().any(|name| name.eq_ignore_ascii_case(query))
+            (song_has_audio(song, &st.media_dir) || !play)
+                && names.iter().any(|name| name.eq_ignore_ascii_case(query))
         }) {
             let label = track_text(&st.songs[index].artist, &st.songs[index].title);
+            if !play {
+                let audio = song_has_audio(&st.songs[index], &st.media_dir);
+                return BotReply::text(format!("{label}：已在曲库。{}", audio_message(audio)));
+            }
             st.load_song_inner(index, true);
             let message = if st.audio.is_playing {
                 format!("正在播放曲库中的 {label}。")
@@ -729,56 +788,58 @@ fn run_ingest_helper(
             };
             return BotReply { action_song_idx: Some(index), ..BotReply::text(message) };
         }
-        (st.base_dir.clone(), st.settings.ai_mode != "off")
+        st.base_dir.clone()
     };
-    let script = base_dir.join("backend").join("cli_ingest.py");
-    let mut cmd_proc = Command::new("python");
-    cmd_proc.arg(&script).env("PYTHONIOENCODING", "utf-8");
-    if !use_ai {
-        cmd_proc.arg("--no-ai");
+    let response = match call_song_cli(&base_dir, &["--no-ai", query]) {
+        Ok(value) => value,
+        Err(message) => return BotReply::text(message),
+    };
+    let (Some(id), Some(title), Some(artist)) = (
+        response["song_id"].as_str(), response["title"].as_str(), response["artist"].as_str(),
+    ) else {
+        return BotReply::text("入库助手未返回歌曲记录。请查看曲库后重试。");
+    };
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let songs = load_songs(&st.media_dir);
+    let Some(index) = songs.iter().position(|song| song.id == id) else {
+        return BotReply::text(format!("《{title}》— {artist}：曲库未能读到入库记录。"));
+    };
+    let current_id = st.current_idx.and_then(|i| st.songs.get(i)).map(|song| song.id.clone());
+    st.songs = songs;
+    st.current_idx = current_id.and_then(|id| st.songs.iter().position(|song| song.id == id));
+    if play {
+        st.load_song_inner(index, true);
     }
-    cmd_proc.arg(query).creation_flags(0x08000000);
-    let output = cmd_proc.output();
-    match output {
-        Ok(out) => {
-            let s = String::from_utf8_lossy(&out.stdout).to_string();
-            let last = s.lines().last().unwrap_or("").trim();
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(last) {
-                if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-                    let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                    let artist = v.get("artist").and_then(|a| a.as_str()).unwrap_or("").to_string();
-                    let id = v.get("song_id").and_then(|i| i.as_str()).unwrap_or("").to_string();
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.songs = load_songs(&st.media_dir);
-                    let new_idx = st.songs.iter().position(|x| x.id == id);
-                    if let Some(i) = new_idx {
-                        st.load_song_inner(i, true);
-                    }
-                    let playing = new_idx.is_some() && st.audio.is_playing;
-                    let snap = st.snapshot(is_lyrics_visible(app));
-                    drop(st);
-                    let _ = app.emit("songs-updated", ());
-                    let _ = app.emit("state-changed", snap);
-                    BotReply {
-                        reply: if playing {
-                            format!("✅ 已入库并开始播放：《{title}》— {artist}")
-                        } else {
-                            format!("已保存《{title}》— {artist} 的歌词和分析。本地音频不可用。")
-                        },
-                        action_song_idx: new_idx,
-                        songs_updated: true,
-                        suggested_queries: Vec::new(),
-                    }
-                } else {
-                    let err = v.get("error").and_then(|e| e.as_str()).unwrap_or("入库失败");
-                    BotReply::text(format!("❌ 搜歌失败：{}", err))
-                }
-            } else {
-                BotReply::text(format!("❌ 搜歌脚本返回异常：{}", last))
-            }
+    let playing = play && st.audio.is_playing;
+    let audio = song_has_audio(&st.songs[index], &st.media_dir);
+    let snap = st.snapshot(is_lyrics_visible(app));
+    drop(st);
+    let _ = app.emit("songs-updated", ());
+    let _ = app.emit("state-changed", snap);
+    BotReply {
+        reply: if playing {
+            format!("✅ 已入库并开始播放：《{title}》— {artist}")
+        } else {
+            format!("已保存《{title}》— {artist} 的歌词和分析。{}", audio_message(audio))
+        },
+        action_song_idx: play.then_some(index),
+        songs_updated: true,
+        suggested_queries: Vec::new(),
+        pending_import_id: None,
+    }
+}
+
+#[tauri::command]
+async fn import_song_candidate(app: tauri::AppHandle, query: String) -> BotReply {
+    tauri::async_runtime::spawn_blocking(move || {
+        let query = query.trim();
+        if !valid_track_selection(query) {
+            return BotReply::text("请先搜歌，再选择一首明确的候选歌曲。");
         }
-        Err(e) => BotReply::text(format!("❌ 无法启动搜歌助手：{}", e)),
-    }
+        let state = app.state::<Mutex<AppState>>();
+        state.lock().unwrap_or_else(|e| e.into_inner()).pending_chat_import.clear();
+        run_ingest_helper(&app, &state, query, true)
+    }).await.unwrap_or_else(|_| BotReply::text("入库未完成，请重试。"))
 }
 
 #[tauri::command]
@@ -791,21 +852,55 @@ async fn bot_command(
         let state = app.state::<Mutex<AppState>>();
         let ai = app.state::<Mutex<AiWorkerState>>();
         let history = history.unwrap_or_default();
-        bot_command_sync(&app, &state, &ai, &cmd, &history[history.len().saturating_sub(4)..])
+        bot_command_sync(&app, &state, &ai, &cmd, &history[history.len().saturating_sub(8)..])
     })
     .await
     .unwrap_or(BotReply::text("❌ 后台处理异常，请重试。"))
 }
 
+#[tauri::command]
+async fn confirm_chat_import(app: tauri::AppHandle, import_id: u64) -> BotReply {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let tracks = state.lock().unwrap_or_else(|e| e.into_inner()).pending_chat_import.take(import_id);
+        let Some(tracks) = tracks else {
+            return BotReply::text("这次入库确认已失效。请重新选择歌曲。");
+        };
+        let results: Vec<_> = tracks.iter().map(|track| run_ingest_helper(&app, &state, track, false)).collect();
+        let lines: Vec<_> = results.iter().map(|result| result.reply.as_str()).collect();
+        BotReply {
+            songs_updated: results.iter().any(|result| result.songs_updated),
+            ..BotReply::text(lines.join("\n"))
+        }
+    })
+    .await
+    .unwrap_or_else(|_| BotReply::text("本次入库中断。可以查询曲库核对保存结果。"))
+}
+
 fn recommend_for_chat(songs: &[Song], log: &StudyLog, settings: &AppSettings, query: &str) -> BotReply {
-    let level = singo::level_in(query).unwrap_or(&settings.study_level);
     let style = [("摇滚", "rock"), ("民谣", "folk"), ("流行", "pop"), ("舒缓", "chill")]
         .into_iter().find(|(name, _)| query.contains(name)).map(|(_, style)| style);
-    let slow = query.contains("慢") || query.contains("slow");
+    let options = Recommendation {
+        level: singo::level_in(query).map(str::to_owned),
+        style: style.map(str::to_owned),
+        count: Some(if query.contains("一首") || query.contains("1 首") { 1 } else { 2 }),
+        slow: query.contains("慢") || query.contains("slow"),
+        fresh: false,
+    };
+    recommend_from_catalog(songs, log, settings, &options, &[])
+}
+
+fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings, options: &Recommendation, history: &[ChatTurn]) -> BotReply {
+    let level = options.level.as_deref().unwrap_or(&settings.study_level);
+    let style = options.style.as_deref();
     let mut picks: Vec<_> = singo::PICKS.iter().filter(|song| {
+        let label = track_text(song.artist, song.title);
         (level.is_empty() || song.level.eq_ignore_ascii_case(level))
-            && (!slow || song.slow)
+            && (!options.slow || song.slow)
             && style.is_none_or(|style| song.style == style)
+            && (!options.fresh || (!songs.iter().any(|local| {
+                local.artist.eq_ignore_ascii_case(song.artist) && local.title.eq_ignore_ascii_case(song.title)
+            }) && !history.iter().any(|turn| turn.queries.contains(&label))))
     }).collect();
     picks.sort_by_key(|song| {
         let plays = songs.iter().find(|local| {
@@ -816,7 +911,7 @@ fn recommend_for_chat(songs: &[Song], log: &StudyLog, settings: &AppSettings, qu
     if picks.is_empty() {
         return BotReply::text("现有推荐资料里没有同时符合这些条件的歌曲。可以换一个难度或曲风再问。");
     }
-    let count = if query.contains("一首") || query.contains("1 首") { 1 } else { 2 };
+    let count = options.count.unwrap_or(2).clamp(1, 5);
     let picks = &picks[..picks.len().min(count)];
     let mut lines = vec!["难度是练习建议。点击歌曲可搜歌入库。".to_string()];
     if picks.len() < count {
@@ -829,28 +924,36 @@ fn recommend_for_chat(songs: &[Song], log: &StudyLog, settings: &AppSettings, qu
 }
 
 fn prepare_search(songs: &[Song], query: &str) -> BotReply {
+    let is_clue = ["歌词", "副歌", "有一句"].iter().any(|word| query.contains(word));
+    find_song_candidates(songs, query, is_clue)
+}
+
+fn find_song_candidates(songs: &[Song], query: &str, is_clue: bool) -> BotReply {
+    let query = query.trim();
+    if !valid_track_query(query) {
+        return BotReply::text("请提供歌名、歌手或一小段歌词。");
+    }
     let low = query.to_lowercase().replace('’', "'");
     let clues = singo::words(&low);
     let mut matches = Vec::new();
-    let is_clue = ["歌词", "副歌", "有一句"].iter().any(|word| low.contains(word));
     for song in songs {
         let title = song.title.to_lowercase();
         let artist = song.artist.to_lowercase();
         let lyric_match = is_clue && song.analysis.lines.iter().any(|line| {
             let lyric = line.raw_text.to_lowercase().replace('’', "'");
             let tokens = singo::words(&lyric);
-            tokens.windows(4).any(|part| clues.windows(4).any(|clue| clue == part))
+            clues.len() >= 4 && tokens.windows(clues.len()).any(|part| part == clues)
         });
-        if (!title.is_empty() && low.contains(&title) && (!is_clue || low.contains(&artist))) || lyric_match {
+        if (!is_clue && (low == artist || (!title.is_empty() && low.contains(&title)))) || lyric_match {
             matches.push(track_text(&song.artist, &song.title));
         }
     }
     for song in singo::PICKS {
         let title = song.title.to_lowercase();
         let title_tokens = singo::words(&title);
-        if !title_tokens.is_empty()
+        if (!is_clue && low == song.artist.to_lowercase()) || (!title_tokens.is_empty()
             && clues.windows(title_tokens.len()).any(|words| words == title_tokens)
-            && (!is_clue || title_tokens.len() >= 3) {
+            && (!is_clue || title_tokens.len() >= 3)) {
             let label = track_text(song.artist, song.title);
             if !matches.iter().any(|item| item.eq_ignore_ascii_case(&label)) {
                 matches.push(label);
@@ -859,22 +962,159 @@ fn prepare_search(songs: &[Song], query: &str) -> BotReply {
     }
     if !matches.is_empty() {
         matches.truncate(3);
-        return BotReply::with_queries("这些歌曲和请求中的线索相符。点击候选项确认搜索。", matches);
+        return BotReply::with_queries("这些歌曲和请求中的线索相符。选择候选即可搜歌入库。", matches);
     }
-    if is_clue || query.is_empty() || singo::words(query).is_empty() || query.chars().count() > 160 {
+    if is_clue || singo::words(query).is_empty() {
         return BotReply::text("没能从本地资料确认歌曲。请提供歌名、歌手，或输入「搜 歌名」。");
     }
     BotReply::with_queries("点击下方按钮，用你提供的关键词搜歌。", vec![query.to_string()])
 }
 
-fn search_track_name(songs: &[Song], query: &str) -> Option<String> {
-    songs.iter().map(|song| (song.artist.as_str(), song.title.as_str()))
-        .chain(singo::PICKS.iter().map(|song| (song.artist, song.title)))
-        .find(|(artist, title)| {
-            format!("{artist} {title}").eq_ignore_ascii_case(query)
-                || format!("{title} {artist}").eq_ignore_ascii_case(query)
-        })
-        .map(|(artist, title)| track_text(artist, title))
+fn song_has_audio(song: &Song, media_dir: &Path) -> bool {
+    song.mp3_path(media_dir).is_some_and(|path| path.is_file())
+}
+
+fn decode_song_cli_response(stdout: &[u8], success: bool) -> Result<serde_json::Value, String> {
+    let bad_reply = || "搜歌助手没有返回有效结果。请重试，或检查项目中的 Python 环境。".to_owned();
+    let stdout = std::str::from_utf8(stdout).map_err(|_| bad_reply())?;
+    let value = stdout.trim_start_matches('\u{feff}').lines().rev().find_map(|line| {
+        serde_json::from_str::<serde_json::Value>(line).ok().filter(|value| value["ok"].is_boolean())
+    }).ok_or_else(bad_reply)?;
+    if value["ok"] == false {
+        return Err(value["error"].as_str().filter(|message| !message.trim().is_empty())
+            .unwrap_or("搜歌助手未能完成处理。请重试。").to_owned());
+    }
+    if !success {
+        return Err(bad_reply());
+    }
+    Ok(value)
+}
+
+fn call_song_cli(base_dir: &Path, args: &[&str]) -> Result<serde_json::Value, String> {
+    let script = base_dir.join("backend").join("cli_ingest.py");
+    if !script.is_file() {
+        return Err("找不到搜歌脚本。请将 SingLingo.exe 放在完整项目目录中。".into());
+    }
+    let output = Command::new("python")
+        .arg(script).args(args).env("PYTHONIOENCODING", "utf-8")
+        .creation_flags(0x08000000).output()
+        .map_err(|_| "无法启动搜歌助手。请检查 Python 是否已安装。".to_owned())?;
+    decode_song_cli_response(&output.stdout, output.status.success())
+}
+
+fn verified_search(base_dir: &Path, query: &str) -> BotReply {
+    if !valid_track_query(query) {
+        return BotReply::text("请输入歌名或歌手，最多 160 个字符。");
+    }
+    let response = match call_song_cli(base_dir, &["--search-only", query]) {
+        Ok(value) => value,
+        Err(message) => return BotReply::text(message),
+    };
+    let Ok(matches) = serde_json::from_value::<Vec<String>>(response["matches"].clone()) else {
+        return BotReply::text("搜歌助手未返回候选列表。请重试。");
+    };
+    if matches.is_empty() {
+        return BotReply::text("歌词来源没有返回匹配结果。可以补充歌手或核对歌名。");
+    }
+    BotReply::with_queries("歌词来源找到了这些候选。选择歌曲即可入库。", matches)
+}
+
+fn audio_message(available: bool) -> &'static str {
+    if available { "有本地音频文件。" } else { "没有本地音频。" }
+}
+
+fn study_progress(settings: &AppSettings, log: &StudyLog) -> BotReply {
+    let level = if settings.study_level.is_empty() { "未设置" } else { &settings.study_level };
+    let plays: u64 = log.songs.values().map(|song| u64::from(song.plays)).sum();
+    let played = log.songs.values().filter(|song| song.plays > 0).count();
+    let lookups: u64 = log.words.values().map(|word| u64::from(word.count)).sum();
+    BotReply::text(format!(
+        "学习目标：{level}\n累计查过 {} 个不同单词，共 {lookups} 次。\n累计播放过 {played} 首歌，共 {plays} 次。\n输入「常查词」可复习高频生词。",
+        log.words.len()
+    ))
+}
+
+fn describe_library_tracks(songs: &[Song], media_dir: &Path, tracks: &[String]) -> BotReply {
+    if tracks.is_empty() {
+        return BotReply::text("你想核对哪首歌的入库和音频状态？");
+    }
+    let lines: Vec<_> = tracks.iter().map(|label| {
+        let song = songs.iter().find(|song| track_text(&song.artist, &song.title).eq_ignore_ascii_case(label));
+        match song {
+            Some(song) => format!("{label}：已入库。{}", audio_message(song_has_audio(song, media_dir))),
+            None => format!("{label}：曲库里没有这首歌。"),
+        }
+    }).collect();
+    BotReply::text(lines.join("\n"))
+}
+
+fn select_tracks(candidates: &[String], selection: &[usize], all: bool) -> Option<Vec<String>> {
+    if candidates.is_empty() || (!all && selection.is_empty()) {
+        return None;
+    }
+    if all {
+        return Some(candidates.to_vec());
+    }
+    let mut result = Vec::new();
+    for index in selection {
+        let track = index.checked_sub(1).and_then(|index| candidates.get(index))?;
+        if !result.contains(track) {
+            result.push(track.clone());
+        }
+    }
+    Some(result)
+}
+
+fn apply_chat_action(
+    state: &State<'_, Mutex<AppState>>,
+    action: Action,
+    history: &[ChatTurn],
+    candidates: &[String],
+) -> BotReply {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.settings.ai_mode != "advanced" {
+        return BotReply::text("对话模式已切换。请在当前模式继续。");
+    }
+    match action {
+        Action::RecommendSongs(options) => recommend_from_catalog(&st.songs, &st.log, &st.settings, &options, history),
+        Action::FindSong { query } => {
+            let result = find_song_candidates(&st.songs, &query, false);
+            if result.suggested_queries != [query.trim()] {
+                return result;
+            }
+            let base_dir = st.base_dir.clone();
+            drop(st);
+            verified_search(&base_dir, query.trim())
+        }
+        Action::FindSongByLyric { query } => find_song_candidates(&st.songs, &query, true),
+        Action::Capabilities {} => BotReply::text(singo::CAPABILITIES),
+        Action::StudyProgress {} => study_progress(&st.settings, &st.log),
+        Action::LibraryStatus { query } => {
+            let named: Vec<_> = query.as_deref().filter(|name| !name.trim().is_empty()).map(|name| {
+                let name = name.trim();
+                let mut matches: Vec<_> = st.songs.iter().filter(|song| song.title.eq_ignore_ascii_case(name)
+                    || song.artist.eq_ignore_ascii_case(name)
+                    || track_text(&song.artist, &song.title).eq_ignore_ascii_case(name))
+                    .take(5)
+                    .map(|song| track_text(&song.artist, &song.title)).collect();
+                if matches.is_empty() {
+                    matches.push(name.to_owned());
+                }
+                matches
+            }).unwrap_or_default();
+            describe_library_tracks(&st.songs, &st.media_dir, if named.is_empty() { candidates } else { &named })
+        }
+        Action::AddSongs { selection, all } => {
+            let Some(tracks) = select_tracks(candidates, &selection, all) else {
+                return BotReply::text("你想把哪几首歌加入曲库？可以按候选顺序选，也可以把歌名发给我。");
+            };
+            let reply = format!("请确认加入曲库的歌曲。确认后我会尝试获取歌词和音频。\n{}", tracks.join("\n"));
+            BotReply {
+                pending_import_id: Some(st.pending_chat_import.stage(tracks)),
+                ..BotReply::text(reply)
+            }
+        }
+    }
 }
 
 fn bot_command_sync(
@@ -884,6 +1124,7 @@ fn bot_command_sync(
     cmd: &str,
     history: &[ChatTurn],
 ) -> BotReply {
+    state.lock().unwrap_or_else(|e| e.into_inner()).pending_chat_import.clear();
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
         return BotReply::text("请输入指令，例如：推荐 / 讲这句 / 常查词 / 搜 Adele");
@@ -894,16 +1135,9 @@ fn bot_command_sync(
     }
 
     let low_cmd = trimmed.to_lowercase();
-    if let Some(query) = trimmed.strip_prefix("搜 ").or_else(|| {
-        trimmed.get(..7).filter(|prefix| prefix.eq_ignore_ascii_case("search "))
-            .and_then(|_| trimmed.get(7..))
-    }) {
-        let query = query.trim();
-        let known = {
-            let st = state.lock().unwrap_or_else(|error| error.into_inner());
-            search_track_name(&st.songs, query)
-        };
-        return run_ingest_helper(app, state, known.as_deref().unwrap_or(query));
+    if let Some(query) = singo::explicit_song_search(trimmed) {
+        let base = state.lock().unwrap_or_else(|e| e.into_inner()).base_dir.clone();
+        return verified_search(&base, query);
     }
 
     let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
@@ -911,24 +1145,20 @@ fn bot_command_sync(
         return BotReply::text(reply);
     }
     if trimmed == "学习进度" || trimmed.contains("我的学习进度") {
-        let level = if st.settings.study_level.is_empty() { "未设置" } else { &st.settings.study_level };
-        let plays: u64 = st.log.songs.values().map(|song| u64::from(song.plays)).sum();
-        let lookups: u64 = st.log.words.values().map(|word| u64::from(word.count)).sum();
-        return BotReply::text(format!(
-            "学习目标：{level}\n查过 {} 个不同单词，共 {lookups} 次。\n播放过 {} 首歌，共 {plays} 次。\n输入「常查词」可复习高频生词。",
-            st.log.words.len(), st.log.songs.len()
-        ));
+        return study_progress(&st.settings, &st.log);
     }
     if matches!(low_cmd.as_str(), "搜" | "搜歌" | "search") {
         return BotReply::text("输入「搜 歌名」或「搜 歌手 - 歌名」。");
     }
-    if let Some(query) = singo::search_request(trimmed) {
-        return prepare_search(&st.songs, query);
+    if st.settings.ai_mode == "off" {
+        if let Some(query) = singo::search_request(trimmed) {
+            return prepare_search(&st.songs, query);
+        }
     }
     let request = trimmed.strip_prefix("请").unwrap_or(trimmed).trim_start();
     let request = request.strip_prefix("帮我").unwrap_or(request).trim_start();
-    if (request.starts_with("推荐") && (request.contains('歌') || singo::level_in(request).is_some()))
-        || low_cmd.starts_with("recommend ") {
+    if st.settings.ai_mode == "off" && ((request.starts_with("推荐")
+        && (request.contains('歌') || singo::level_in(request).is_some())) || low_cmd.starts_with("recommend ")) {
         return recommend_for_chat(&st.songs, &st.log, &st.settings, &low_cmd);
     }
     if let Some(note) = singo::study_note(trimmed, history) {
@@ -943,21 +1173,6 @@ fn bot_command_sync(
         st.settings.quiz_enabled = true;
         st.settings.save(&st.media_dir);
         return BotReply::text("✅ Singo 已开启「生词主动小考」。");
-    }
-    if low_cmd == "关闭ai" || low_cmd == "关闭 ai" {
-        st.settings.ai_mode = "off".into();
-        st.settings.save(&st.media_dir);
-        drop(st);
-        if let Some((mut worker, _, _)) = ai.lock().unwrap_or_else(|e| e.into_inner()).child.take() {
-            let _ = worker.kill();
-            let _ = worker.wait();
-        }
-        return BotReply::text("✅ 已切换为「关闭 AI（低配兼容）」模式。");
-    }
-    if low_cmd == "开启ai" || low_cmd == "开启 ai" {
-        st.settings.ai_mode = "essential".into();
-        st.settings.save(&st.media_dir);
-        return BotReply::text("✅ 已开启「按需轻量 AI」模式。");
     }
     if matches!(request, "单句循环" | "单曲循环" | "随机播放" | "列表循环") {
         let m = if request.contains("单句") { "sentence" } else if request.contains("单曲") { "single" } else if request.contains("随机") { "shuffle" } else { "list" };
@@ -993,6 +1208,7 @@ fn bot_command_sync(
                     action_song_idx: Some(idx),
                     songs_updated: false,
                     suggested_queries: Vec::new(),
+                    pending_import_id: None,
                 };
             }
         }
@@ -1009,6 +1225,7 @@ fn bot_command_sync(
                 action_song_idx: Some(next),
                 songs_updated: false,
                 suggested_queries: Vec::new(),
+                pending_import_id: None,
             };
         }
     }
@@ -1027,14 +1244,20 @@ fn bot_command_sync(
         return BotReply::text(msg);
     }
 
+    let active_lyric = st.current_idx.and_then(|index| st.songs.get(index))
+        .is_some_and(|song| song.analysis.lines.get(st.active_line_idx).is_some());
+    let mut dictionary_hint = None;
     if let Some(term) = singo::dictionary_term(trimmed) {
         let term = term.trim().to_lowercase();
         if let Some(entry) = st.dict.get_local(&term, &term).or_else(|| st.dict.oxford.get(&term).cloned()) {
             let media_dir = st.media_dir.clone();
             st.log.record_hover(&media_dir, &term, &term, &entry.zh_explain, &entry.phonetic, "");
-            return BotReply::text(format!("{} {} {}\n{}\n{}", entry.word, entry.phonetic, entry.cefr, entry.zh_explain, entry.definition).trim());
-        }
-        if trimmed.starts_with("查词 ") {
+            let entry_text = format!("{} {} {}\n{}\n{}", entry.word, entry.phonetic, entry.cefr, entry.zh_explain, entry.definition);
+            if !active_lyric || trimmed.starts_with("查词 ") || st.settings.ai_mode == "off" {
+                return BotReply::text(entry_text.trim());
+            }
+            dictionary_hint = Some(entry_text);
+        } else if trimmed.starts_with("查词 ") {
             return BotReply::text("本地词典没有查到该词。请试一下单词原形。");
         }
     }
@@ -1044,47 +1267,81 @@ fn bot_command_sync(
     let song = st.current_idx.and_then(|index| st.songs.get(index));
     let line = song.and_then(|song| song.analysis.lines.get(st.active_line_idx));
     let phrase_hints = phrase_notes(trimmed);
-    if !wants_lyric && !phrase_hints.is_empty() {
-        return BotReply::text(phrase_hints.join("\n"));
-    }
     if wants_lyric && line.is_none() && phrase_hints.is_empty() && singo::words(trimmed).len() < 3 {
-        return BotReply::text("当前没有歌词可讲。请选一首歌，或把歌词句子贴到对话里。");
+        return BotReply::text("当前没有歌词可讲。请先选一首有歌词的歌。");
     }
     let lyric_hint = if phrase_hints.is_empty() {
-        line.filter(|_| wants_lyric).map(|line| explain_line_fast(
+        line.map(|line| explain_line_fast(
             line, song.map_or("", |song| song.grammar_focus.as_str()),
         ))
     } else {
         Some(phrase_hints.join("\n"))
     };
-    let song_title = song.filter(|_| wants_lyric).map(|song| track_text(&song.artist, &song.title));
-    let line_text = line.filter(|_| wants_lyric).map(|line| line.raw_text.clone());
+    let song_title = song.map(|song| track_text(&song.artist, &song.title));
+    let line_text = line.map(|line| line.raw_text.clone());
+    let candidates = recent_track_candidates(history);
     let ai_mode = st.settings.ai_mode.clone();
     let level = st.settings.study_level.clone();
+    if trimmed == "讲这句" {
+        if let Some(reference) = &lyric_hint {
+            return BotReply::text(reference.clone());
+        }
+    }
+    let fallback = lyric_hint.clone().filter(|_| wants_lyric || !phrase_hints.is_empty())
+        .or_else(|| dictionary_hint.clone());
+    let grammar_hint = singo::grammar_reference(trimmed, history).map(str::to_owned);
+    let fallback = fallback.or_else(|| grammar_hint.clone());
+    let reference = [dictionary_hint, lyric_hint].into_iter().flatten().collect::<Vec<_>>().join("\n");
     drop(st);
 
-    if ai_mode == "off" {
-        return BotReply::text(lyric_hint.unwrap_or_else(|| "当前已关闭 AI。可用「查词 单词」「推荐」「讲这句」或「搜 歌名」。".into()));
+    let mut worker = ai.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.capability(&ai_mode) != "conversation" {
+        return BotReply::text(fallback.unwrap_or_else(|| "当前可用搜歌、查词和伴学按钮。对话能力见「设置」。".into()));
     }
 
     let req = serde_json::json!({
         "cmd": "chat",
+        "tool_protocol": 1,
         "query": trimmed,
         "song": song_title,
         "line": line_text,
-        "reference": lyric_hint,
+        "reference": reference,
+        "grammar_reference": grammar_hint,
         "level": level,
         "history": history,
+        "candidates": candidates,
     });
-    if let Some(resp) = ai.lock().unwrap_or_else(|e| e.into_inner()).call_json(&req) {
+    let response = worker.call_json(&req);
+    if response.as_ref().is_none_or(|value| value["ok"] != true) {
+        worker.failed = true;
+    }
+    drop(worker);
+    if let Some(resp) = response {
         if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            if state.lock().unwrap_or_else(|e| e.into_inner()).settings.ai_mode != "advanced" {
+                return BotReply::text("对话模式已切换。请在当前模式继续。");
+            }
+            if let Some(action) = resp.get("action").cloned() {
+                let Ok(action) = serde_json::from_value(action) else {
+                    return BotReply::text("我没能识别这次操作的参数。请说明要处理的歌曲或条件。");
+                };
+                return apply_chat_action(state, action, history, &candidates);
+            }
             if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
-                return BotReply::text(format!("{reply}\n\nAI 生成 · 可对照词典或歌词核实"));
+                if resp["app_reply"] == true {
+                    return BotReply::text(reply);
+                }
+                let footer = if resp["tools_enabled"] == false || !candidates.is_empty() {
+                    "AI 生成 · 此回复未执行曲库操作"
+                } else {
+                    "AI 生成 · 可对照词典或歌词核实"
+                };
+                return BotReply::text(format!("{reply}\n\n{footer}"));
             }
         }
     }
 
-    BotReply::text(lyric_hint.unwrap_or_else(|| "本地 AI 暂不可用。请确认 Python 依赖和模型文件已安装。".into()))
+    BotReply::text(fallback.unwrap_or_else(|| "本地 AI 暂不可用。请确认 Python 依赖和模型文件已安装。".into()))
 }
 
 fn resolve_base_dir() -> PathBuf {
@@ -1110,17 +1367,37 @@ mod singo_tests {
     use super::*;
 
     #[test]
+    fn song_cli_distinguishes_results_reported_errors_and_invalid_output() {
+        let output = b"diagnostic\r\n{\"ok\":true,\"matches\":[]}\r\nmore diagnostics\r\n";
+        assert_eq!(decode_song_cli_response(output, true).unwrap()["matches"], serde_json::json!([]));
+        let error = "{\"ok\":false,\"error\":\"本机的英语分析组件无法加载。\"}";
+        assert_eq!(decode_song_cli_response(error.as_bytes(), false).unwrap_err(), "本机的英语分析组件无法加载。");
+        assert!(decode_song_cli_response(output, false).is_err());
+        assert!(decode_song_cli_response(b"", false).unwrap_err().contains("Python"));
+    }
+
+    #[test]
+    fn the_shared_input_recognizes_explicit_search_without_an_import_target() {
+        assert_eq!(singo::explicit_song_search("搜歌：Dancing Queen"), Some("Dancing Queen"));
+        assert_eq!(singo::explicit_song_search("Search ABBA"), Some("ABBA"));
+        assert_eq!(singo::explicit_song_search("这句歌词是什么意思？"), None);
+        assert!(!valid_track_selection("ABBA"));
+        assert!(valid_track_selection("ABBA - Dancing Queen"));
+    }
+
+    #[test]
     fn a_b1_followup_uses_the_previous_question() {
         let question = "你明白我说的 B1 歌曲的意思吗？";
         let followup = "额……所以是什么意思？";
-        let history = [ChatTurn { question: question.into(), answer: "你在问 B1。".into() }];
+        let history = [ChatTurn { question: question.into(), answer: "你在问 B1。".into(), queries: vec![] }];
         assert!(singo::study_note(question, &[]).unwrap().contains("CEFR"));
+        assert!(singo::study_note("先别加，我只是想知道 B1 是什么。", &history).unwrap().contains("中级"));
         assert!(singo::study_note(followup, &[]).is_none());
         assert_eq!(singo::study_note(followup, &history), singo::study_note(question, &[]));
         assert!(singo::study_note("为什么 she goes，不能用 go？", &[]).unwrap().contains("Does she go"));
         assert!(singo::study_note("I have lived here for five years 和 I lived here for five years 有何不同？", &[])
             .unwrap().contains("一般过去时"));
-        let grammar = [ChatTurn { question: "什么是第二条件句？".into(), answer: "if + 一般过去时".into() }];
+        let grammar = [ChatTurn { question: "什么是第二条件句？".into(), answer: "if + 一般过去时".into(), queries: vec![] }];
         assert!(singo::study_note("能不能给我一个使用这个结构的新例子？", &grammar).unwrap().contains("would call"));
         assert_eq!(singo::dictionary_term("steady 是什么意思？"), Some("steady"));
     }
@@ -1140,6 +1417,16 @@ mod singo_tests {
     }
 
     #[test]
+    fn grammar_reference_grounds_corrections_and_followups() {
+        assert!(singo::grammar_reference("Is I look forward to see you right?", &[]).unwrap().contains("介词"));
+        assert!(singo::grammar_reference("这里为什么是 stop to talk？", &[]).unwrap().contains("停止当前的动作"));
+        let turn = ChatTurn {
+            question: "Why say I wish I knew her?".into(), answer: "这是与现实不同的愿望".into(), queries: vec![],
+        };
+        assert!(singo::grammar_reference("用同一个结构说一个关于工作的例子。", &[turn]).unwrap().contains("现在事实"));
+    }
+
+    #[test]
     fn recommendations_match_the_level_and_search_buttons() {
         let settings = AppSettings { study_level: "B1".into(), study_style: "folk".into(), ..Default::default() };
         let result = recommend_for_chat(&[], &StudyLog::default(), &settings, "推荐两首 B1 慢速英文歌");
@@ -1152,11 +1439,96 @@ mod singo_tests {
     fn search_uses_a_known_title_or_asks_for_more_information() {
         let known = prepare_search(&[], "一首英文歌，副歌有 Never mind, I'll find someone like you");
         assert_eq!(known.suggested_queries, ["Adele - Someone Like You"]);
-        assert_eq!(search_track_name(&[], "Adele Someone Like You").as_deref(), Some("Adele - Someone Like You"));
         assert!(!known.songs_updated);
         let unknown = prepare_search(&[], "一首歌，歌词里有 a road across the paper sky");
         assert!(unknown.suggested_queries.is_empty());
         assert!(unknown.reply.contains("请提供歌名"));
+    }
+
+    #[test]
+    fn model_actions_validate_arguments_and_candidate_selection() {
+        let tracks = vec!["Adele - Someone Like You".into(), "Ed Sheeran - Perfect".into()];
+        let action: Action = serde_json::from_str(r#"{"name":"add_songs","arguments":{"selection":[2,2]}}"#).unwrap();
+        let Action::AddSongs { selection, all } = action else { panic!("expected add_songs") };
+        assert_eq!(select_tracks(&tracks, &selection, all).unwrap(), [tracks[1].clone()]);
+        assert_eq!(select_tracks(&tracks, &[], true), Some(tracks.clone()));
+        assert!(select_tracks(&tracks, &[0], false).is_none());
+        assert!(select_tracks(&tracks, &[1, 3], false).is_none());
+        assert!(select_tracks(&[], &[], true).is_none());
+        assert!(serde_json::from_str::<Action>(r#"{"name":"download","arguments":{}}"#).is_err());
+        assert!(serde_json::from_str::<Action>(r#"{"name":"add_songs","arguments":{"selection":[-1]}}"#).is_err());
+        assert!(serde_json::from_str::<Action>(r#"{"name":"recommend_songs","arguments":{"extra":1}}"#).is_err());
+    }
+
+    #[test]
+    fn chat_import_requires_the_matching_confirmation_and_runs_once() {
+        let mut pending = singo::PendingImport::default();
+        let stale = pending.stage(vec!["Artist - Prior".into()]);
+        let tracks = vec!["Adele - Someone Like You".into(), "Ed Sheeran - Perfect".into()];
+        let current = pending.stage(tracks.clone());
+        assert!(pending.take(stale).is_none());
+        assert_eq!(pending.take(current), Some(tracks));
+        assert!(pending.take(current).is_none());
+        let expired = pending.stage(vec!["Artist - Another".into()]);
+        pending.clear();
+        assert!(pending.take(expired).is_none());
+    }
+
+    #[test]
+    fn recent_candidates_use_the_latest_saved_batch_and_expire_old_batches() {
+        let mut turns = vec![ChatTurn {
+            question: "给我推荐些歌".into(), answer: "已展示候选".into(),
+            queries: vec!["Adele - Someone Like You".into()],
+        }];
+        let teaching = ChatTurn { question: "B1 是什么？".into(), answer: "CEFR 中级".into(), queries: vec![] };
+        turns.extend(std::iter::repeat_n(teaching.clone(), 7));
+        assert_eq!(recent_track_candidates(&turns), ["Adele - Someone Like You"]);
+        turns.push(teaching);
+        assert!(recent_track_candidates(&turns).is_empty());
+        turns.push(ChatTurn {
+            question: "再换一首".into(), answer: "已展示候选".into(),
+            queries: vec!["Passenger - Let Her Go".into()],
+        });
+        assert_eq!(recent_track_candidates(&turns), ["Passenger - Let Her Go"]);
+    }
+
+    #[test]
+    fn new_recommendations_skip_prior_candidates_and_existing_library() {
+        let songs = [
+            serde_json::from_str(r#"{"id":"known","title":"Perfect","artist":"Ed Sheeran"}"#).unwrap(),
+            serde_json::from_str(r#"{"id":"known2","title":"Stand by Me","artist":"Ben E. King"}"#).unwrap(),
+        ];
+        let history = [ChatTurn {
+            question: "请推荐一首".into(),
+            answer: "Someone Like You".into(),
+            queries: vec!["Adele - Someone Like You".into(), "John Lennon - Imagine".into()],
+        }];
+        let options = Recommendation {
+            level: Some("B1".into()), count: Some(2), fresh: true, slow: true, ..Default::default()
+        };
+        let result = recommend_from_catalog(&songs, &StudyLog::default(), &AppSettings::default(), &options, &history);
+        assert_eq!(result.suggested_queries, ["Passenger - Let Her Go"]);
+        assert!(result.reply.contains("只有 1 首"));
+    }
+
+    #[test]
+    fn library_reports_partial_results_without_claiming_downloads() {
+        let song = serde_json::from_str(r#"{"id":"lyrics","title":"Perfect","artist":"Ed Sheeran"}"#).unwrap();
+        let tracks = ["Ed Sheeran - Perfect".into(), "Passenger - Let Her Go".into()];
+        let result = describe_library_tracks(&[song], Path::new("."), &tracks);
+        assert!(result.reply.contains("Perfect：已入库。没有本地音频"));
+        assert!(result.reply.contains("Let Her Go：曲库里没有这首歌"));
+        assert!(!result.songs_updated);
+    }
+
+    #[test]
+    fn learning_progress_reports_actual_play_and_lookup_counts() {
+        let log = serde_json::from_str(r#"{"songs":{"played":{"plays":3,"last_played":1,"loops":0},"opened":{"plays":0,"last_played":0,"loops":2}}}"#).unwrap();
+        let settings = AppSettings { study_level: "B2".into(), ..Default::default() };
+        let result = study_progress(&settings, &log);
+        assert!(result.reply.contains("学习目标：B2"));
+        assert!(result.reply.contains("累计播放过 1 首歌，共 3 次"));
+        assert!(result.reply.contains("累计查过 0 个不同单词"));
     }
 
     #[test]
@@ -1181,7 +1553,7 @@ fn main() {
         .setup(|app| {
             let i_bot = MenuItem::with_id(app, "toggle_bot", "显示 / 隐藏 Singo", true, None::<&str>)?;
             let i_lyr = MenuItem::with_id(app, "toggle_lyrics", "显示 / 隐藏 歌词窗", true, None::<&str>)?;
-            let i_chat = MenuItem::with_id(app, "toggle_chat", "打开 Singo 对话", true, None::<&str>)?;
+            let i_chat = MenuItem::with_id(app, "toggle_chat", "打开 Singo 伴学", true, None::<&str>)?;
             let i_set = MenuItem::with_id(app, "open_settings", "设置 (AI / 小考)", true, None::<&str>)?;
             let i_play = MenuItem::with_id(app, "toggle_play", "播放 / 暂停", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
@@ -1304,27 +1676,6 @@ fn main() {
                 let _ = bot_win.set_focus();
             }
 
-            // Warm the model only when continuous AI mode is selected.
-            let app_warm = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let mode = app_warm
-                    .state::<Mutex<AppState>>()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .settings
-                    .ai_mode
-                    .clone();
-                if mode == "always" {
-                    let req = serde_json::json!({ "cmd": "ping" });
-                    let _ = app_warm
-                        .state::<Mutex<AiWorkerState>>()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .call_json(&req);
-                }
-            });
-
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1349,8 +1700,12 @@ fn main() {
             set_loop_mode,
             toggle_loop_sentence,
             lookup_word,
-            lookup_word_ai,
+            singo_capability,
+            explain_current_lyric,
+            search_songs,
+            import_song_candidate,
             bot_command,
+            confirm_chat_import,
             toggle_lyrics_window,
             open_chat_tab,
             get_settings,

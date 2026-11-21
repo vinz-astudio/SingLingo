@@ -1,5 +1,6 @@
 import os
 import json
+import tempfile
 import uuid
 
 class LibraryManager:
@@ -28,8 +29,15 @@ class LibraryManager:
                 self.vocab = {}
 
     def _save_songs(self):
-        with open(self.lib_file, "w", encoding="utf-8") as f:
-            json.dump(self.songs, f, ensure_ascii=False, indent=2)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.media_dir, delete=False) as f:
+                temporary = f.name
+                json.dump(self.songs, f, ensure_ascii=False, indent=2)
+            os.replace(temporary, self.lib_file)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
 
     def _save_vocab(self):
         with open(self.vocab_file, "w", encoding="utf-8") as f:

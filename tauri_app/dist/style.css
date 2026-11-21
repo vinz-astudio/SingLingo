@@ -382,11 +382,22 @@ html, body {
 }
 .msg.bot { background: rgba(30, 41, 59, 0.82); color: #e2e8f0; }
 .msg.user { background: rgba(79, 70, 229, 0.85); color: #fff; align-self: flex-end; }
+.reply-actions {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(165, 180, 252, 0.22);
+  white-space: normal;
+}
+.reply-actions .chip { text-align: start; overflow-wrap: anywhere; }
 
 .chat-input-row {
   display: flex;
   gap: 6px;
 }
+#conversationInput, #studyToolForm { flex: 1; min-width: 0; }
+#conversationInput[hidden], #studyToolForm[hidden] { display: none; }
+.chat-input-row .chat-input { min-width: 0; }
+.ai-status { align-self: center; color: #cbd5e1; font-size: 11px; }
 .chat-input {
   flex: 1;
   background: rgba(15, 23, 42, 0.9);

@@ -11,7 +11,7 @@
     <div class="lyrics-header" data-tauri-drag-region>
       <div class="tab-group">
         <button id="tabLyrics" class="tab-btn active">📜 歌词</button>
-        <button id="tabChat" class="tab-btn">💬 对话</button>
+        <button id="tabChat" class="tab-btn">伴学</button>
         <button id="tabSettings" class="tab-btn">⚙ 设置</button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
@@ -28,29 +28,33 @@
 
     <!-- Full Spacious Settings View -->
     <div id="settingsView" class="card-view settings-view" style="display:none;">
-      <div class="set-section-title">🤖 内置 AI 运行模式（建议 8GB+ 内存，模型约占 1.2 GB）</div>
+      <div class="set-section-title">伴学模式</div>
       <div class="set-cards">
-        <label class="set-card" data-mode="essential">
-          <input type="radio" name="aiModeRadio" value="essential" checked />
-          <div class="set-card-body">
-            <div class="set-card-title">⚡ 按需轻量（推荐）</div>
-            <div class="set-card-desc">先用本地词典和短语。遇到需要生成答案的对话时使用 AI。</div>
-          </div>
-        </label>
-        <label class="set-card" data-mode="always">
-          <input type="radio" name="aiModeRadio" value="always" />
-          <div class="set-card-body">
-            <div class="set-card-title">🧠 完整内置 AI</div>
-            <div class="set-card-desc">悬停查词也调用 Singo 按当前整句语境实时解析（首次加载约占 1 GB 内存）。</div>
-          </div>
-        </label>
         <label class="set-card" data-mode="off">
-          <input type="radio" name="aiModeRadio" value="off" />
+          <input type="radio" name="aiModeRadio" value="off" checked />
           <div class="set-card-body">
-            <div class="set-card-title">🪶 关闭 AI（低配兼容）</div>
-            <div class="set-card-desc">完全不启动本地 AI 进程，零额外内存占用，纯本地词典与歌词播放。</div>
+            <div class="set-card-title">轻量伴学（默认）</div>
+            <div class="set-card-desc">查词、歌词笔记、搜歌、推荐和学习记录。</div>
           </div>
         </label>
+        <label class="set-card" data-mode="advanced">
+          <input type="radio" name="aiModeRadio" value="advanced" />
+          <div class="set-card-body">
+            <div class="set-card-title">本地 4B</div>
+            <div class="set-card-desc">支持多轮英语对话和曲库请求。模型另装，约 2.58 GB。</div>
+          </div>
+        </label>
+        <label class="set-card" data-mode="api">
+          <input type="radio" name="aiModeRadio" value="api" />
+          <div class="set-card-body">
+            <div class="set-card-title">API 歌词讲解</div>
+            <div class="set-card-desc">点击讲解后，将当前一句歌词发给配置的服务，可能产生费用。</div>
+          </div>
+        </label>
+      </div>
+      <div class="chip-row">
+        <span id="aiStatus" class="ai-status" role="status">正在检查伴学模式…</span>
+        <button id="retryAi" class="chip" type="button" hidden>重新检查</button>
       </div>
 
       <div class="set-section-title">📚 学习与播放偏好</div>
@@ -128,13 +132,13 @@
     <div id="chatView" class="card-view" style="display:none;">
       <div class="chip-row">
         <button class="chip" data-cmd="推荐">✨ 推荐</button>
-        <button class="chip" data-cmd="讲这句">💡 讲这句</button>
+        <button class="chip" data-cmd="讲这句" disabled>本地讲解</button>
+        <button id="guidedAi" class="chip" type="button" hidden disabled>AI 讲这句</button>
         <button class="chip" data-cmd="常查词">📖 常查词</button>
         <button class="chip" data-cmd="学习进度">学习进度</button>
         <button class="chip" data-cmd="随机">随机</button>
       </div>
       <div id="chatMsgs" class="chat-msgs">
-        <div class="msg bot">嗨！我是 Singo（SingLingo 伴学助手）。点击上方快捷指令，或输入「搜 歌名」。</div>
       </div>
       <!-- Guided Onboarding Card (auto-shown when library is empty or via button) -->
       <div id="onboardBox" class="onboard-box" style="display:none;">
@@ -161,8 +165,18 @@
         <button id="btnObGo" class="pill-btn play" style="width:100%;">推荐起步歌曲</button>
       </div>
       <div class="chat-input-row">
-        <input id="chatInput" class="chat-input" maxlength="800" placeholder="推荐 / 讲这句 / 搜 Adele..." />
-        <button id="btnSend" class="pill-btn play">发送</button>
+        <form id="studyToolForm" class="chat-input-row">
+          <select id="studyTool" class="glass-select" aria-label="伴学工具">
+            <option value="search">搜歌</option>
+            <option value="lookup">查词</option>
+          </select>
+          <input id="studyToolInput" class="chat-input" aria-label="歌名或歌手" maxlength="160" placeholder="歌名或歌手" required />
+          <button id="btnStudyTool" class="pill-btn play" type="submit">查找</button>
+        </form>
+        <div id="conversationInput" class="chat-input-row" hidden>
+          <input id="chatInput" class="chat-input" aria-label="与 Singo 对话" maxlength="800" placeholder="搜歌、查词，或问英语和歌词" />
+          <button id="btnSend" class="pill-btn play">发送</button>
+        </div>
         <div id="chatResizeGrip" class="resize-grip" title="拖拽调整大小">
           <svg width="10" height="10" viewBox="0 0 10 10">
             <line x1="2" y1="9" x2="9" y2="2" stroke="#94a3b8" stroke-width="1.4" stroke-linecap="round"/>
