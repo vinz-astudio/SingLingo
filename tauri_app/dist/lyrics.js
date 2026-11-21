@@ -11,12 +11,15 @@ let scrubbing = false;
 let lastRenderedSongIdx = -1;
 let lastRenderedLineIdx = -1;
 
-let activeTab = "lyrics"; // "lyrics" | "chat"
+let activeTab = "lyrics"; // "lyrics" | "chat" | "settings"
+let currentAiMode = "essential";
 
 const tabLyrics = document.getElementById("tabLyrics");
 const tabChat = document.getElementById("tabChat");
+const tabSettings = document.getElementById("tabSettings");
 const lyricsView = document.getElementById("lyricsView");
 const chatView = document.getElementById("chatView");
+const settingsView = document.getElementById("settingsView");
 const chatMsgs = document.getElementById("chatMsgs");
 const chatInput = document.getElementById("chatInput");
 const btnMode = document.getElementById("btnMode");
@@ -38,14 +41,18 @@ function setTab(tab) {
   activeTab = tab;
   tabLyrics.classList.toggle("active", tab === "lyrics");
   tabChat.classList.toggle("active", tab === "chat");
+  tabSettings.classList.toggle("active", tab === "settings");
   lyricsView.style.display = tab === "lyrics" ? "flex" : "none";
   chatView.style.display = tab === "chat" ? "flex" : "none";
+  settingsView.style.display = tab === "settings" ? "flex" : "none";
   updateChromeForHeight();
   if (tab === "chat") chatInput.focus();
+  if (tab === "settings") loadSettingsIntoUi();
 }
 
 tabLyrics.addEventListener("click", () => setTab("lyrics"));
 tabChat.addEventListener("click", () => setTab("chat"));
+tabSettings.addEventListener("click", () => setTab("settings"));
 
 function appendMsg(text, isUser) {
   const div = document.createElement("div");
@@ -84,9 +91,6 @@ chatInput.addEventListener("keydown", (e) => {
   }
 });
 
-const btnSettings = document.getElementById("btnSettings");
-const settingsPopover = document.getElementById("settingsPopover");
-const setAiMode = document.getElementById("setAiMode");
 const setQuizEnabled = document.getElementById("setQuizEnabled");
 const quizBox = document.getElementById("quizBox");
 const quizWord = document.getElementById("quizWord");
@@ -96,23 +100,31 @@ const quizFeedback = document.getElementById("quizFeedback");
 
 let quizVisible = false;
 
-btnSettings.addEventListener("click", async () => {
-  const open = settingsPopover.style.display === "block";
-  if (!open) {
-    const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
-    setAiMode.value = s.ai_mode || "essential";
-    setQuizEnabled.checked = s.quiz_enabled !== false;
-  }
-  settingsPopover.style.display = open ? "none" : "block";
-});
+async function loadSettingsIntoUi() {
+  const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
+  currentAiMode = s.ai_mode || "essential";
+  setQuizEnabled.checked = s.quiz_enabled !== false;
+  document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
+    r.checked = r.value === currentAiMode;
+    r.closest(".set-card")?.classList.toggle("selected", r.checked);
+  });
+}
 
 async function persistSettings() {
+  const checkedRadio = document.querySelector('input[name="aiModeRadio"]:checked');
+  currentAiMode = checkedRadio ? checkedRadio.value : "essential";
+  document.querySelectorAll(".set-card").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.mode === currentAiMode);
+  });
   await invoke("save_settings", {
-    aiMode: setAiMode.value,
+    aiMode: currentAiMode,
     quizEnabled: setQuizEnabled.checked,
   }).catch(() => {});
 }
-setAiMode.addEventListener("change", persistSettings);
+
+document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
+  r.addEventListener("change", persistSettings);
+});
 setQuizEnabled.addEventListener("change", persistSettings);
 
 function showQuiz(q) {
@@ -169,11 +181,8 @@ setInterval(async () => {
   }
 }, 8 * 60 * 1000);
 
-listen("open-settings", async () => {
-  const s = await invoke("get_settings").catch(() => ({ ai_mode: "essential", quiz_enabled: true }));
-  setAiMode.value = s.ai_mode || "essential";
-  setQuizEnabled.checked = s.quiz_enabled !== false;
-  settingsPopover.style.display = "block";
+listen("open-settings", () => {
+  setTab("settings");
 });
 
 listen("switch-card-tab", (e) => {
@@ -191,7 +200,7 @@ function effectiveMode() {
 }
 
 function updateChromeForHeight() {
-  if (activeTab === "chat") {
+  if (activeTab !== "lyrics") {
     btnMode.style.display = "none";
     ieltsFilter.style.display = "none";
     songSelect.style.display = "none";
@@ -289,27 +298,29 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       }
 
       if (tok.kind !== "onomatopoeia" && line.raw_text) {
-        if (!res.context_note) {
-          tipContext.textContent = "🤖 Singo 正在按当前歌词句意解析…";
-          tipContext.style.display = "block";
-        }
-        const hoverToken = `${tok.text}|${line.raw_text}`;
-        el.dataset.activeHover = hoverToken;
-        invoke("lookup_word_ai", {
-          word: tok.text,
-          lineText: line.raw_text,
-        }).then((aiNote) => {
-          if (tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
-            if (aiNote) {
+        if (currentAiMode === "always") {
+          if (!res.context_note) {
+            tipContext.textContent = "🤖 Singo 正在按当前歌词句意解析…";
+            tipContext.style.display = "block";
+          }
+          const hoverToken = `${tok.text}|${line.raw_text}`;
+          el.dataset.activeHover = hoverToken;
+          invoke("lookup_word_ai", {
+            word: tok.text,
+            lineText: line.raw_text,
+          }).then((aiNote) => {
+            if (tooltip.style.display === "block" && el.dataset.activeHover === hoverToken && aiNote) {
               tipContext.textContent = `🤖 Singo 按当前歌词句意判断：${aiNote}`;
               tipContext.style.display = "block";
-            } else if (!res.context_note) {
-              tipContext.style.display = "none";
             }
-          }
-        }).catch(() => {
-          if (!res.context_note) tipContext.style.display = "none";
-        });
+          }).catch(() => {});
+        } else if (!res.context_note) {
+          tipContext.textContent =
+            currentAiMode === "essential"
+              ? "⚡ 按需轻量模式：当前为词典+短语速查（如需按整句 AI 解析，可在「⚙ 设置」切为「完整内置 AI」）"
+              : "🪶 纯本地模式：未启用 AI 语境解析";
+          tipContext.style.display = "block";
+        }
       }
     }, 200);
   });
@@ -507,6 +518,7 @@ btnObGo.addEventListener("click", async () => {
 });
 
 async function init() {
+  await loadSettingsIntoUi();
   songs = await invoke("get_songs");
   populateSongSelect();
   applyState(await invoke("get_state"));

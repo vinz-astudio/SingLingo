@@ -522,7 +522,7 @@ fn lookup_word_ai(
         .settings
         .ai_mode
         .clone();
-    if ai_mode == "off" || word.trim().is_empty() || line_text.trim().is_empty() {
+    if ai_mode != "always" || word.trim().is_empty() || line_text.trim().is_empty() {
         return String::new();
     }
     let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());

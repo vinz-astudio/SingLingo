@@ -12,6 +12,7 @@
       <div class="tab-group">
         <button id="tabLyrics" class="tab-btn active">📜 歌词</button>
         <button id="tabChat" class="tab-btn">💬 对话</button>
+        <button id="tabSettings" class="tab-btn">⚙ 设置</button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
       <select id="ieltsFilter" class="glass-select">
@@ -22,22 +23,42 @@
       </select>
       <select id="songSelect" class="glass-select song-select"></select>
       <span id="compactTitle" class="compact-title" style="display:none;" data-tauri-drag-region></span>
-      <button id="btnSettings" class="icon-close" title="AI 与小考设置">⚙</button>
       <button id="btnHideLyrics" class="icon-close" title="隐藏卡片">✕</button>
     </div>
 
-    <!-- Settings Popover -->
-    <div id="settingsPopover" class="settings-popover" style="display:none;">
-      <div class="set-row">
-        <span>内置 AI 模式</span>
-        <select id="setAiMode" class="glass-select">
-          <option value="essential">按需轻量 (推荐)</option>
-          <option value="always">完整内置 AI</option>
-          <option value="off">关闭 AI (低配兼容)</option>
-        </select>
+    <!-- Full Spacious Settings View -->
+    <div id="settingsView" class="card-view settings-view" style="display:none;">
+      <div class="set-section-title">🤖 内置 AI 运行模式</div>
+      <div class="set-cards">
+        <label class="set-card" data-mode="essential">
+          <input type="radio" name="aiModeRadio" value="essential" checked />
+          <div class="set-card-body">
+            <div class="set-card-title">⚡ 按需轻量（推荐）</div>
+            <div class="set-card-desc">平时悬停查词走 0ms 词典与多词短语；仅在「搜歌校对 / Singo 对话 / 新手引导」时才按需加载 AI。</div>
+          </div>
+        </label>
+        <label class="set-card" data-mode="always">
+          <input type="radio" name="aiModeRadio" value="always" />
+          <div class="set-card-body">
+            <div class="set-card-title">🧠 完整内置 AI</div>
+            <div class="set-card-desc">悬停查词也调用 Singo 按当前整句语境实时解析（首次加载约占 1 GB 内存）。</div>
+          </div>
+        </label>
+        <label class="set-card" data-mode="off">
+          <input type="radio" name="aiModeRadio" value="off" />
+          <div class="set-card-body">
+            <div class="set-card-title">🪶 关闭 AI（低配兼容）</div>
+            <div class="set-card-desc">完全不启动本地 AI 进程，零额外内存占用，纯本地词典与歌词播放。</div>
+          </div>
+        </label>
       </div>
-      <label class="set-row" style="cursor:pointer;">
-        <span>生词主动小考</span>
+
+      <div class="set-section-title">📚 学习与播放偏好</div>
+      <label class="set-toggle-card">
+        <div>
+          <div class="set-card-title">📝 生词主动小考</div>
+          <div class="set-card-desc">在换歌间隙或工具空闲时，抽查你悬停记录过的生词。</div>
+        </div>
         <input id="setQuizEnabled" type="checkbox" checked />
       </label>
     </div>
