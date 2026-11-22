@@ -2456,17 +2456,72 @@ fn decode_song_cli_response(stdout: &[u8], success: bool) -> Result<serde_json::
     Ok(value)
 }
 
+static ACTIVE_CLI_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .status();
+}
+
 fn call_song_cli(base_dir: &Path, args: &[&str]) -> Result<serde_json::Value, String> {
     let script = base_dir.join("backend").join("cli_ingest.py");
     if !script.is_file() {
         return Err("找不到搜歌脚本。请将 SingLingo.exe 放在完整项目目录中。".into());
     }
     let py = resolve_python(base_dir);
-    let output = Command::new(py)
-        .arg(script).args(args).env("PYTHONIOENCODING", "utf-8")
-        .creation_flags(0x08000000).output()
+    let mut child = Command::new(py)
+        .arg(script)
+        .args(args)
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
         .map_err(|_| "无法启动搜歌助手。请检查 Python 是否已安装。".to_owned())?;
-    decode_song_cli_response(&output.stdout, output.status.success())
+    let pid = child.id();
+    ACTIVE_CLI_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
+    let mut stdout_pipe = child.stdout.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe.take() {
+            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+        }
+        buf
+    });
+    let timeout = if args.contains(&"--search-only") {
+        std::time::Duration::from_secs(20)
+    } else {
+        std::time::Duration::from_secs(75)
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    ACTIVE_CLI_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+                    return Err("搜歌或下载超时，已自动中断以防卡死，请重试。".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => break None,
+        }
+    };
+    ACTIVE_CLI_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    decode_song_cli_response(&stdout_bytes, status.is_some_and(|s| s.success()))
 }
 
 fn verified_search(base_dir: &Path, query: &str) -> BotReply {
@@ -3916,10 +3971,25 @@ fn main() {
                     "quit" => {
                         lyric_dock::release();
                         window_preferences::save_bounds(app);
+                        let cli_pid = ACTIVE_CLI_PID.swap(0, std::sync::atomic::Ordering::SeqCst);
+                        if cli_pid != 0 {
+                            kill_process_tree(cli_pid);
+                        }
+                        if let Some(ai_m) = app.try_state::<Mutex<AiWorkerState>>() {
+                            if let Ok(mut ai) = ai_m.try_lock() {
+                                ai.stop();
+                            }
+                        }
                         if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
-                            st_m.lock().unwrap().audio.close();
+                            if let Ok(mut st) = st_m.try_lock() {
+                                st.audio.close();
+                            }
                         }
                         app.exit(0);
+                        std::thread::spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            std::process::exit(0);
+                        });
                     }
                     _ => {}
                 })

@@ -95,12 +95,17 @@ class MediaFetcher:
             "format": "bestaudio[ext=m4a]/bestaudio/best",
             "noplaylist": True,
             "quiet": True,
+            "socket_timeout": 15,
+            "retries": 1,
+            "fragment_retries": 1,
+            "nopart": True,
             "outtmpl": out_template,
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
                 "preferredquality": "192",
             }],
+            "postprocessor_args": ["-y"],
         }
 
         try:
@@ -108,6 +113,8 @@ class MediaFetcher:
                 "quiet": True,
                 "noplaylist": True,
                 "extract_flat": "in_playlist",
+                "socket_timeout": 10,
+                "retries": 1,
             }
             candidate_urls = []
             with yt_dlp.YoutubeDL(search_opts) as s_ydl:
