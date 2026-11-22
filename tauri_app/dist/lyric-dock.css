@@ -1,0 +1,68 @@
+:root {
+  color-scheme: dark;
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  background: #151827;
+  color: #f8fafc;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  padding: 0 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: inset 0 1px #343653, inset 0 -1px #343653;
+}
+
+button {
+  flex: none;
+  height: 28px;
+  border: 1px solid #45496c;
+  border-radius: 7px;
+  padding: 0 8px;
+  color: inherit;
+  background: #252941;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 12px;
+}
+button:hover:not(:disabled) { background: #363b5e; }
+button:focus-visible { outline: 2px solid #b6b0ff; outline-offset: 2px; }
+button:disabled { opacity: .5; cursor: default; }
+.icon { min-width: 30px; }
+
+.lyrics {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+}
+.lyric {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  translate: 0 -50%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: clamp(14px, 2.3vh, 18px);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.notice {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: #ffd09d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}

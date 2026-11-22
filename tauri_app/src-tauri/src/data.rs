@@ -688,6 +688,10 @@ pub struct AppSettings {
     pub windows: crate::window_preferences::WindowPreferences,
     #[serde(default)]
     pub lyric_offsets_ms: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub lyric_dock: Option<crate::lyric_dock::Edge>,
+    #[serde(default)]
+    pub last_lyric_dock_edge: crate::lyric_dock::Edge,
 }
 
 fn default_loop_mode() -> String {
@@ -716,6 +720,8 @@ impl Default for AppSettings {
             loop_mode: default_loop_mode(),
             windows: Default::default(),
             lyric_offsets_ms: BTreeMap::new(),
+            lyric_dock: None,
+            last_lyric_dock_edge: Default::default(),
         }
     }
 }

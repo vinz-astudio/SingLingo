@@ -3,6 +3,7 @@
 mod audio;
 mod data;
 mod loudness;
+mod lyric_dock;
 mod singo;
 mod window_preferences;
 
@@ -271,7 +272,7 @@ impl AppState {
         }
 
         if stopped {
-            if self.settings.quiz_enabled {
+            if self.settings.quiz_enabled && self.settings.lyric_dock.is_none() {
                 if let Some(q) = self.quiz_question() {
                     if !self.songs.is_empty() {
                         let next = self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0);
@@ -398,6 +399,44 @@ fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
         let _ = app.emit("show-quiz", q);
     }
     snap
+}
+
+#[derive(Serialize)]
+struct DockPlayback {
+    edge: lyric_dock::Edge,
+    is_playing: bool,
+    song_idx: Option<usize>,
+    line_idx: usize,
+    text: String,
+}
+
+#[tauri::command]
+fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlayback> {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let edge = st.settings.lyric_dock?;
+    st.sync_playback();
+    let text = st.current_song().map(|song| {
+        song.analysis.lines.get(st.active_line_idx)
+            .map(|line| line.raw_text.as_str()).filter(|text| !text.trim().is_empty())
+            .unwrap_or(&song.title)
+    }).unwrap_or("请在浮窗中选择一首歌。").to_owned();
+    Some(DockPlayback {
+        edge,
+        is_playing: st.audio.is_playing,
+        song_idx: st.current_idx,
+        line_idx: st.active_line_idx,
+        text,
+    })
+}
+
+#[tauri::command]
+fn set_lyric_dock(app: tauri::AppHandle, edge: Option<lyric_dock::Edge>) -> Result<(), String> {
+    lyric_dock::set_mode(&app, edge)?;
+    if edge.is_none() {
+        window_preferences::set_visible(&app, "lyrics", true);
+        let _ = app.emit("switch-card-tab", "lyrics");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -790,10 +829,18 @@ fn get_level_advice(state: State<'_, Mutex<AppState>>) -> serde_json::Value {
 #[tauri::command]
 fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Option<QuizQuestion> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    if !st.settings.quiz_enabled {
+    if !st.settings.quiz_enabled || st.settings.lyric_dock.is_some() {
         return None;
     }
     st.quiz_question()
+}
+
+#[tauri::command]
+fn show_quiz_window(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> bool {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let may_show = st.settings.lyric_dock.is_none() && st.active_quiz.is_some();
+    drop(st);
+    may_show && app.get_webview_window("lyrics").is_some_and(|window| window.show().is_ok())
 }
 
 #[tauri::command]
@@ -849,6 +896,7 @@ fn onboard_recommend(
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) {
+    lyric_dock::release();
     window_preferences::save_bounds(&app);
     state.lock().unwrap().audio.close();
     app.exit(0);
@@ -1744,6 +1792,7 @@ fn main() {
         .setup(|app| {
             let i_bot = MenuItem::with_id(app, "toggle_bot", "显示 / 隐藏 Singo", true, None::<&str>)?;
             let i_lyr = MenuItem::with_id(app, "toggle_lyrics", "显示 / 隐藏 歌词窗", true, None::<&str>)?;
+            let i_dock = MenuItem::with_id(app, "dock_lyrics", "停靠歌词条", true, None::<&str>)?;
             let i_chat = MenuItem::with_id(app, "toggle_chat", "打开 Singo 伴学", true, None::<&str>)?;
             let i_set = MenuItem::with_id(app, "open_settings", "设置 (AI / 小考)", true, None::<&str>)?;
             let i_play = MenuItem::with_id(app, "toggle_play", "播放 / 暂停", true, None::<&str>)?;
@@ -1751,7 +1800,7 @@ fn main() {
             let i_quit = MenuItem::with_id(app, "quit", "彻底退出 SingLingo", true, None::<&str>)?;
 
             let menu = MenuBuilder::new(app)
-                .items(&[&i_bot, &i_lyr, &i_chat, &i_set, &i_play, &sep, &i_quit])
+                .items(&[&i_bot, &i_lyr, &i_dock, &i_chat, &i_set, &i_play, &sep, &i_quit])
                 .build()?;
 
             let _tray = TrayIconBuilder::new()
@@ -1765,6 +1814,13 @@ fn main() {
                     }
                     "toggle_lyrics" => {
                         window_preferences::toggle(app, "lyrics");
+                    }
+                    "dock_lyrics" => {
+                        if let Err(error) = lyric_dock::set_mode(app, Some(lyric_dock::preferred_edge(app))) {
+                            window_preferences::set_visible(app, "lyrics", true);
+                            let _ = app.emit("open-settings", ());
+                            let _ = app.emit("lyric-dock-error", error);
+                        }
                     }
                     "toggle_chat" => {
                         window_preferences::set_visible(app, "lyrics", true);
@@ -1791,6 +1847,7 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        lyric_dock::release();
                         window_preferences::save_bounds(app);
                         if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
                             st_m.lock().unwrap().audio.close();
@@ -1812,18 +1869,30 @@ fn main() {
                 .build(app)?;
 
             window_preferences::setup(app.handle());
+            let edge = app.state::<Mutex<AppState>>().lock().unwrap_or_else(|e| e.into_inner()).settings.lyric_dock;
+            if let Some(edge) = edge {
+                lyric_dock::startup(app.handle(), edge);
+            } else {
+                window_preferences::show_saved_windows(app.handle());
+            }
 
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                window_preferences::set_visible(window.app_handle(), window.label(), false);
+                if window.label() == lyric_dock::LABEL {
+                    let _ = set_lyric_dock(window.app_handle().clone(), None);
+                } else {
+                    window_preferences::set_visible(window.app_handle(), window.label(), false);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_songs,
             get_state,
+            get_lyric_dock_state,
+            set_lyric_dock,
             load_song,
             toggle_play,
             pause_for_hover,
@@ -1851,12 +1920,18 @@ fn main() {
             save_settings,
             save_placement_level,
             get_quiz_question,
+            show_quiz_window,
             get_level_advice,
             answer_quiz,
             finish_quiz,
             onboard_recommend,
             quit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                lyric_dock::release();
+            }
+        });
 }

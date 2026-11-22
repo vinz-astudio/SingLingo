@@ -36,6 +36,19 @@
         "transparent": true,
         "shadow": false,
         "alwaysOnTop": true
+      },
+      {
+        "label": "lyric-dock",
+        "title": "SingLingo · 歌词条",
+        "url": "lyric-dock.html",
+        "width": 720,
+        "height": 42,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "shadow": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
       }
     ],
     "security": {

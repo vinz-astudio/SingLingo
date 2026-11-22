@@ -71,6 +71,9 @@ pub fn save_bounds(app: &AppHandle) {
 }
 
 pub fn set_visible(app: &AppHandle, label: &str, visible: bool) -> bool {
+    if visible && crate::lyric_dock::set_mode(app, None).is_err() {
+        return false;
+    }
     let Some(window) = app.get_webview_window(label) else {
         return false;
     };
@@ -165,12 +168,9 @@ fn restore(window: &WebviewWindow, preference: WindowPreference, default_x: f64,
             }
         }
     }
-    if preference.visible.unwrap_or(true) {
-        let _ = window.show();
-    }
 }
 
-pub fn setup(app: &AppHandle) {
+pub fn show_saved_windows(app: &AppHandle) {
     let state = app.state::<Mutex<AppState>>();
     let prefs = state
         .lock()
@@ -178,6 +178,18 @@ pub fn setup(app: &AppHandle) {
         .settings
         .windows
         .clone();
+    for (label, preference) in [("bot", prefs.bot), ("lyrics", prefs.lyrics)] {
+        if preference.visible.unwrap_or(true) {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.show();
+            }
+        }
+    }
+}
+
+pub fn setup(app: &AppHandle) {
+    let state = app.state::<Mutex<AppState>>();
+    let prefs = state.lock().unwrap_or_else(|error| error.into_inner()).settings.windows.clone();
     let windows = [
         (
             app.get_webview_window("lyrics"),
@@ -277,12 +289,16 @@ mod tests {
             height: 320.0,
         });
         settings.loop_mode = "shuffle".into();
+        settings.lyric_dock = Some(crate::lyric_dock::Edge::Bottom);
+        settings.last_lyric_dock_edge = crate::lyric_dock::Edge::Bottom;
         settings.try_save(&dir).unwrap();
 
         let restored = AppSettings::load(&dir);
         assert_eq!(restored.study_level, "B2");
         assert_eq!(restored.volume, 30);
         assert_eq!(restored.loop_mode, "shuffle");
+        assert_eq!(restored.lyric_dock, Some(crate::lyric_dock::Edge::Bottom));
+        assert_eq!(restored.last_lyric_dock_edge, crate::lyric_dock::Edge::Bottom);
         assert_eq!(restored.windows.lyrics.visible, Some(false));
         assert_eq!(
             restored.windows.lyrics.bounds,

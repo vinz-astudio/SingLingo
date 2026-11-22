@@ -70,6 +70,18 @@ const timingActions = [
   [document.getElementById("lyricTimingLater"), 250],
   [document.getElementById("lyricTimingReset"), 0],
 ];
+const dockError = document.getElementById("dockLyricsError");
+function showDockError(error) {
+  dockError.textContent = typeof error === "string" ? error : "暂时无法停靠歌词条。";
+  dockError.hidden = false;
+}
+for (const [id, edge] of [["dockLyricsTop", "top"], ["dockLyricsBottom", "bottom"]]) {
+  document.getElementById(id).addEventListener("click", () => {
+    dockError.hidden = true;
+    return invoke("set_lyric_dock", { edge }).catch(showDockError);
+  });
+}
+listen("lyric-dock-error", ({ payload }) => showDockError(payload));
 let lyricDetailRevision = 0;
 let lyricDetailBusy = false;
 const aiStatus = document.getElementById("aiStatus");
@@ -559,7 +571,12 @@ function showQuiz(q) {
     quizOptions.appendChild(btn);
   });
   quizBox.style.display = "flex";
-  lyrWin.show().catch(() => {});
+  invoke("show_quiz_window").then((shown) => {
+    if (!shown) {
+      quizVisible = false;
+      quizBox.style.display = "none";
+    }
+  }).catch(() => {});
 }
 
 async function closeQuiz(resumePlay) {
@@ -576,6 +593,12 @@ document.getElementById("btnDisableQuiz").addEventListener("click", async () => 
 });
 
 listen("show-quiz", (e) => showQuiz(e.payload));
+listen("lyric-dock-mode", ({ payload }) => {
+  if (payload) {
+    quizVisible = false;
+    quizBox.style.display = "none";
+  }
+});
 
 // Idle occasional quiz (every 8 minutes when app is open and not playing)
 setInterval(async () => {
