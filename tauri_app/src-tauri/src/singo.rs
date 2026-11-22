@@ -62,7 +62,16 @@ impl PendingImport {
     }
 }
 
-pub const CAPABILITIES: &str = "我可以查词、解释英语语法和歌词、按学习水平推荐歌、搜歌和查看学习记录。安装完整对话模型后，可以在聊天里把最近的候选加入曲库。入库会尝试下载音频，也可能只保存歌词。我会分别报告结果。曲库目前没有独立的自定义歌单。";
+pub const CAPABILITIES: &str = "我可以查词、解释英语语法和歌词、说明当前歌词的词汇分布和重点词标注、按学习水平推荐歌、搜歌和查看学习记录。安装完整对话模型后，可以在聊天里把最近的候选加入曲库。入库会尝试下载音频，也可能只保存歌词。我会分别报告结果。曲库目前没有独立的自定义歌单。";
+
+pub fn song_vocabulary_question(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let about_song = ["这首歌", "当前歌曲", "这首", "歌词"].iter().any(|term| lower.contains(term));
+    ["重点词", "词汇分布", "词汇依据", "为什么高亮", "为什么标", "为何高亮", "标出来", "标色"]
+        .iter().any(|phrase| lower.contains(phrase))
+        || (about_song && (["词汇级别", "难度", "几级", "什么水平", "什么级别", "分级", "等级", "cefr", "评级"]
+            .iter().any(|term| lower.contains(term)) || (lower.contains("为什么") && level_in(text).is_some())))
+}
 pub const PLAYLIST_LIMIT: &str =
     "曲库目前没有独立的自定义歌单。你可以把推荐的歌曲加入曲库。";
 

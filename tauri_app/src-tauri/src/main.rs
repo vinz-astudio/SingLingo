@@ -3,11 +3,13 @@
 mod audio;
 mod data;
 mod singo;
+mod window_preferences;
 
 use audio::WinAudio;
 use data::{
-    analyze_hover_context, explain_line_fast, generate_quiz, load_songs, phrase_notes, recommend_song,
-    AppSettings, ContextLookupResult, DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
+    analyze_hover_context, explain_line_fast, generate_quiz, ielts_advice, level_rank, load_songs,
+    phrase_notes, practice_advice, recommend_song, valid_ielts, AppSettings, ContextLookupResult,
+    DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
 };
 use serde::Serialize;
 use singo::{track_text, Action, ChatTurn, Recommendation};
@@ -120,6 +122,7 @@ struct AppState {
     log: StudyLog,
     settings: AppSettings,
     pending_quiz_resume: bool,
+    active_quiz: Option<QuizQuestion>,
     pending_chat_import: singo::PendingImport,
 }
 
@@ -167,8 +170,8 @@ impl AppState {
     fn new(base_dir: PathBuf) -> Self {
         let media_dir = base_dir.join("media");
         let data_dir = base_dir.join("backend").join("data");
-        let songs = load_songs(&media_dir);
         let dict = DictionaryStore::load(&data_dir);
+        let songs = load_songs(&media_dir, &dict.oxford);
         let log = StudyLog::load(&media_dir);
         let settings = AppSettings::load(&media_dir);
         let mut audio = WinAudio::new();
@@ -180,20 +183,30 @@ impl AppState {
             songs,
             current_idx: None,
             active_line_idx: 0,
-            is_loop_sentence: false,
-            loop_mode: "list".to_string(),
+            is_loop_sentence: settings.loop_mode == "sentence",
+            loop_mode: settings.loop_mode.clone(),
             paused_by_hover: false,
             current_play_recorded: false,
             dict,
             log,
             settings,
             pending_quiz_resume: false,
+            active_quiz: None,
             pending_chat_import: singo::PendingImport::default(),
         };
         if !st.songs.is_empty() {
             st.load_song_inner(0, false);
         }
         st
+    }
+
+    fn change_loop_mode(&mut self, mode: &str) {
+        self.is_loop_sentence = mode == "sentence";
+        if self.loop_mode != mode {
+            self.loop_mode = mode.into();
+            self.settings.loop_mode = mode.into();
+            self.settings.save(&self.media_dir);
+        }
     }
 
     fn load_song_inner(&mut self, idx: usize, auto_play: bool) {
@@ -257,7 +270,7 @@ impl AppState {
 
         if self.audio.is_stopped() {
             if self.settings.quiz_enabled {
-                if let Some(q) = generate_quiz(&self.log, &self.dict) {
+                if let Some(q) = self.quiz_question() {
                     if !self.songs.is_empty() {
                         let next = self.current_idx.map(|i| (i + 1) % self.songs.len()).unwrap_or(0);
                         self.load_song_inner(next, false);
@@ -269,6 +282,13 @@ impl AppState {
             self.next_song_inner();
         }
         None
+    }
+
+    fn quiz_question(&mut self) -> Option<QuizQuestion> {
+        if self.active_quiz.is_none() {
+            self.active_quiz = generate_quiz(&self.log, &self.dict);
+        }
+        self.active_quiz.clone()
     }
 
     fn next_song_inner(&mut self) {
@@ -315,7 +335,17 @@ fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {
 
 #[tauri::command]
 fn get_songs(state: State<'_, Mutex<AppState>>) -> Vec<Song> {
-    state.lock().unwrap().songs.clone()
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut songs = st.songs.clone();
+    for song in &mut songs {
+        let analysis = &mut song.analysis;
+        analysis.vocabulary.explanation = analysis.vocabulary_report(&st.settings.study_level, &st.log);
+        for word in analysis.lines.iter_mut().flat_map(|line| &mut line.tokens) {
+            word.vocabulary_focus = word.focus_for(&st.settings.study_level, analysis.vocabulary.level);
+            word.vocabulary_review = word.needs_review(&st.log);
+        }
+    }
+    songs
 }
 
 #[tauri::command]
@@ -476,12 +506,11 @@ fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) {
 #[tauri::command]
 fn set_loop_mode(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, mode: String) -> PlaybackState {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let m = match mode.as_str() {
-        "shuffle" | "single" | "sentence" | "list" => mode,
-        _ => "list".to_string(),
+    let mode = match mode.as_str() {
+        "shuffle" | "single" | "sentence" | "list" => mode.as_str(),
+        _ => "list",
     };
-    st.loop_mode = m.clone();
-    st.is_loop_sentence = m == "sentence";
+    st.change_loop_mode(mode);
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -490,8 +519,8 @@ fn set_loop_mode(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, mode:
 #[tauri::command]
 fn toggle_loop_sentence(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    st.is_loop_sentence = !st.is_loop_sentence;
-    st.loop_mode = if st.is_loop_sentence { "sentence".into() } else { "list".into() };
+    let mode = if st.is_loop_sentence { "list" } else { "sentence" };
+    st.change_loop_mode(mode);
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -499,6 +528,7 @@ fn toggle_loop_sentence(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>
 
 #[tauri::command]
 fn lookup_word(
+    app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     word: String,
     lemma: String,
@@ -513,7 +543,7 @@ fn lookup_word(
         let mut st = state.lock().unwrap();
         let media_dir = st.media_dir.clone();
         if let Some(entry) = st.dict.get_local(&word, &lemma) {
-            st.log.record_hover(
+            let changed = st.log.record_hover(
                 &media_dir,
                 &word,
                 &lemma,
@@ -521,6 +551,7 @@ fn lookup_word(
                 &entry.phonetic,
                 &song_title,
             );
+            if changed { let _ = app.emit("lyrics-profile-updated", ()); }
             Some(entry)
         } else {
             None
@@ -539,7 +570,7 @@ fn lookup_word(
             let mut st = state.lock().unwrap();
             let media_dir = st.media_dir.clone();
             st.dict.insert_and_save(key, e.clone());
-            st.log.record_hover(
+            let changed = st.log.record_hover(
                 &media_dir,
                 &word,
                 &lemma,
@@ -547,6 +578,7 @@ fn lookup_word(
                 &e.phonetic,
                 &song_title,
             );
+            if changed { let _ = app.emit("lyrics-profile-updated", ()); }
             e
         } else {
             DictEntry {
@@ -583,33 +615,46 @@ async fn singo_capability(app: tauri::AppHandle, retry: bool) -> String {
 }
 
 #[tauri::command]
-async fn explain_current_lyric(app: tauri::AppHandle) -> BotReply {
+async fn explain_current_lyric(app: tauri::AppHandle, song_id: String, line_idx: usize, ai_mode: Option<String>) -> BotReply {
     tauri::async_runtime::spawn_blocking(move || {
-        let (mode, line) = {
+        let (mode, level, line, notes) = {
             let state = app.state::<Mutex<AppState>>();
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             st.pending_chat_import.clear();
-            let line = st.current_idx.and_then(|i| st.songs.get(i))
-                .and_then(|song| song.analysis.lines.get(st.active_line_idx))
-                .map(|line| line.raw_text.clone());
-            (st.settings.ai_mode.clone(), line)
+            let selected = st.songs.iter().find(|song| song.id == song_id)
+                .and_then(|song| song.analysis.lines.get(line_idx).map(|line| (song, line)));
+            let Some((song, line)) = selected.filter(|(_, line)| !line.raw_text.trim().is_empty()) else {
+                return BotReply::text("这句歌词目前无法读取。请重新选择歌曲。");
+            };
+            let level = st.settings.study_level.clone();
+            let notes = explain_line_fast(line, &song.grammar_focus, &level, song.analysis.vocabulary.level);
+            (st.settings.ai_mode.clone(), level, line.raw_text.clone(), notes)
         };
-        let Some(line) = line.filter(|line| !line.trim().is_empty()) else {
-            return BotReply::text("请先选一首有歌词的歌。");
-        };
+        let original = format!("原句：{line}");
+        let local = format!("{original}\n\n本地笔记\n{notes}");
+        if ai_mode.as_deref() != Some(mode.as_str()) || mode == "off" {
+            let hint = if mode == "api" {
+                "点击「用 API 讲解当前句」可请求整句翻译。"
+            } else {
+                "AI 就绪后，点击「讲解当前句」可请求整句翻译。"
+            };
+            return BotReply::text(format!("{local}\n\n{hint}"));
+        }
         let worker = app.state::<Mutex<AiWorkerState>>();
         let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
         if !matches!(worker.capability(&mode), "guided" | "conversation") {
-            return BotReply::text("当前 AI 无法处理歌词。可使用「本地讲解」或到设置检查。");
+            return BotReply::text(format!("{local}\n\n当前 AI 不可用，未生成整句翻译。"));
         }
-        let req = serde_json::json!({ "cmd": "explain", "line": line });
-        if let Some(response) = worker.call_json(&req).filter(|r| r["ok"] == true) {
-            if let Some(reply) = response["reply"].as_str().filter(|s| !s.trim().is_empty()) {
-                return BotReply::text(format!("{reply}\n\nAI 生成 · 可对照原句核实"));
-            }
+        let req = serde_json::json!({ "cmd": "explain", "line": line, "level": level });
+        let response = worker.call_json(&req);
+        if let Some(reply) = response.as_ref().filter(|r| r["ok"] == true)
+            .and_then(|r| r["reply"].as_str()).filter(|s| !s.trim().is_empty()) {
+            return BotReply::text(format!("{original}\n\n{reply}\n\nAI 生成 · 可对照原句核实"));
         }
-        worker.failed = true;
-        BotReply::text("AI 未能完成这句讲解。可使用「本地讲解」，也可以到设置重试。")
+        if response.is_none() {
+            worker.failed = true;
+        }
+        BotReply::text(format!("{local}\n\n这次 AI 没有给出完整讲解。可以重试这句。"))
     }).await.unwrap_or_else(|_| BotReply::text("歌词讲解暂不可用。"))
 }
 
@@ -632,12 +677,14 @@ fn get_settings(state: State<'_, Mutex<AppState>>) -> AppSettings {
 
 #[tauri::command]
 fn save_settings(
+    app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     ai: State<'_, Mutex<AiWorkerState>>,
     ai_mode: String,
     quiz_enabled: bool,
     study_level: Option<String>,
     study_style: Option<String>,
+    study_ielts: Option<String>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -646,8 +693,14 @@ fn save_settings(
         st.pending_chat_import.clear();
     }
     st.settings.quiz_enabled = quiz_enabled;
-    if let Some(level) = study_level.filter(|level| matches!(level.as_str(), "" | "A2" | "B1" | "B2" | "C1")) {
+    let mut level_changed = false;
+    if let Some(level) = study_level.filter(|level| level.is_empty() || level_rank(level).is_some()) {
+        let level = level.to_ascii_uppercase();
+        level_changed = st.settings.study_level != level;
         st.settings.study_level = level;
+    }
+    if let Some(band) = study_ielts.filter(|band| band.is_empty() || valid_ielts(band)) {
+        st.settings.study_ielts = band;
     }
     if let Some(style) = study_style.filter(|style| matches!(style.as_str(), "" | "pop" | "folk" | "rock" | "chill")) {
         st.settings.study_style = style;
@@ -655,6 +708,7 @@ fn save_settings(
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
     drop(st);
+    if level_changed { let _ = app.emit("lyrics-profile-updated", ()); }
     if changed {
         ai.lock().unwrap_or_else(|e| e.into_inner()).select(&saved.ai_mode);
     }
@@ -662,17 +716,58 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Option<QuizQuestion> {
+fn save_placement_level(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    level: String,
+) -> Result<(), String> {
+    if level_rank(&level).is_none() {
+        return Err("Invalid placement level".into());
+    }
+    let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+    let mut settings = st.settings.clone();
+    settings.study_level = level.to_ascii_uppercase();
+    settings.try_save(&st.media_dir)?;
+    st.settings = settings;
+    drop(st);
+    let _ = app.emit("lyrics-profile-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn get_level_advice(state: State<'_, Mutex<AppState>>) -> serde_json::Value {
     let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::json!({
+        "ielts": ielts_advice(&st.settings.study_ielts),
+        "practice": practice_advice(&st.settings.study_level, &st.log, &st.dict),
+    })
+}
+
+#[tauri::command]
+fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Option<QuizQuestion> {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     if !st.settings.quiz_enabled {
         return None;
     }
-    generate_quiz(&st.log, &st.dict)
+    st.quiz_question()
+}
+
+#[tauri::command]
+fn answer_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, choice: usize) {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(q) = st.active_quiz.take() else { return };
+    if choice < q.options.len() {
+        let media = st.media_dir.clone();
+        if st.log.record_quiz(&media, &q.lemma, choice == q.correct_idx) {
+            let _ = app.emit("lyrics-profile-updated", ());
+        }
+    }
 }
 
 #[tauri::command]
 fn finish_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, resume_play: bool) {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    st.active_quiz = None;
     if st.pending_quiz_resume {
         st.pending_quiz_resume = false;
         if resume_play && !st.audio.is_playing {
@@ -691,50 +786,43 @@ struct OnboardReply {
 
 #[tauri::command]
 fn onboard_recommend(
+    app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     level: String,
     style: String,
 ) -> OnboardReply {
     let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
-    st.settings.study_level = match level.as_str() {
-        "A2" => "A2", "B1" | "5.5" => "B1", "C1" | "7.5" => "C1", _ => "B2",
-    }.into();
+    st.settings.study_level = if level_rank(&level).is_some() { level.to_ascii_uppercase() } else { String::new() };
     st.settings.study_style = match style.as_str() {
         "folk" | "rock" | "chill" => style, _ => "pop".into(),
     };
     st.settings.save(&st.media_dir);
-    let result = recommend_for_chat(&st.songs, &st.log, &st.settings, "推荐");
+    let request = if st.settings.study_level.is_empty() { "推荐 A2" } else { "推荐" };
+    let result = recommend_for_chat(&st.songs, &st.log, &st.settings, request);
+    let _ = app.emit("lyrics-profile-updated", ());
     OnboardReply { message: result.reply, suggested_queries: result.suggested_queries }
 }
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) {
+    window_preferences::save_bounds(&app);
     state.lock().unwrap().audio.close();
     app.exit(0);
 }
 
 #[tauri::command]
 fn toggle_lyrics_window(app: tauri::AppHandle) -> bool {
-    if let Some(win) = app.get_webview_window("lyrics") {
-        let vis = win.is_visible().unwrap_or(false);
-        if vis {
-            let _ = win.hide();
-            return false;
-        } else {
-            let _ = win.show();
-            let _ = win.set_focus();
-            return true;
-        }
-    }
-    false
+    window_preferences::toggle(&app, "lyrics")
+}
+
+#[tauri::command]
+fn hide_current_window(app: tauri::AppHandle, window: tauri::Window) {
+    window_preferences::set_visible(&app, window.label(), false);
 }
 
 #[tauri::command]
 fn open_chat_tab(app: tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("lyrics") {
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    window_preferences::set_visible(&app, "lyrics", true);
     let _ = app.emit("switch-card-tab", "chat");
 }
 
@@ -800,7 +888,7 @@ fn run_ingest_helper(
         return BotReply::text("入库助手未返回歌曲记录。请查看曲库后重试。");
     };
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let songs = load_songs(&st.media_dir);
+    let songs = load_songs(&st.media_dir, &st.dict.oxford);
     let Some(index) = songs.iter().position(|song| song.id == id) else {
         return BotReply::text(format!("《{title}》— {artist}：曲库未能读到入库记录。"));
     };
@@ -1141,6 +1229,35 @@ fn bot_command_sync(
     }
 
     let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+    if matches!(trimmed.trim_end_matches(['？', '?', '。']), "我的学习档案" | "我的学习水平" | "我的英语水平" | "学习档案" | "查看学习档案" | "水平建议") {
+        let settings = &st.settings;
+        let level = if settings.study_level.is_empty() { "未设置" } else { &settings.study_level };
+        let mut text = format!("学习级别：{level}。你可以在「设置 → 学习档案」里修改。");
+        for advice in [practice_advice(level, &st.log, &st.dict), ielts_advice(&settings.study_ielts)].into_iter().flatten() {
+            if advice.level != level { text.push_str(&format!("\n{}", advice.reason)); }
+        }
+        return BotReply::text(text);
+    }
+    if singo::song_vocabulary_question(trimmed) {
+        let Some(song) = st.current_idx.and_then(|index| st.songs.get(index)) else {
+            return BotReply::text("请先在歌词页选一首歌，我会根据它的词汇分布说明。");
+        };
+        let words = singo::words(trimmed);
+        let detail = song.analysis.lines.iter().flat_map(|line| &line.tokens)
+            .find(|token| token.kind == "word" && words.iter().any(|word| token.text.eq_ignore_ascii_case(word)))
+            .map(|token| {
+                let focus = token.focus_for(&st.settings.study_level, song.analysis.vocabulary.level);
+                let review = if token.needs_review(&st.log) { "近期查过多次或在练习中答错，所以也标为待复习。" } else { "" };
+                let detail = match (token.cefr.as_str(), focus) {
+                    ("UNLISTED", _) => format!("{} 在本地词表中未分级。", token.text),
+                    (level, true) => format!("{} 的词表等级是 {level}，高于当前标注所用的级别。", token.text),
+                    (level, false) => format!("{} 的词表等级是 {level}。", token.text),
+                };
+                format!("{detail}{review}\n\n")
+            }).unwrap_or_default();
+        return BotReply::text(format!("{detail}《{}》\n{}", song.title,
+            song.analysis.vocabulary_report(&st.settings.study_level, &st.log)));
+    }
     if let Some(reply) = singo::help_reply(trimmed) {
         return BotReply::text(reply);
     }
@@ -1176,8 +1293,7 @@ fn bot_command_sync(
     }
     if matches!(request, "单句循环" | "单曲循环" | "随机播放" | "列表循环") {
         let m = if request.contains("单句") { "sentence" } else if request.contains("单曲") { "single" } else if request.contains("随机") { "shuffle" } else { "list" };
-        st.loop_mode = m.into();
-        st.is_loop_sentence = m == "sentence";
+        st.change_loop_mode(m);
         let snap = st.snapshot(is_lyrics_visible(&app));
         let _ = app.emit("state-changed", snap);
         return BotReply::text(format!("✅ 播放模式已切换为：{request}"));
@@ -1251,7 +1367,9 @@ fn bot_command_sync(
         let term = term.trim().to_lowercase();
         if let Some(entry) = st.dict.get_local(&term, &term).or_else(|| st.dict.oxford.get(&term).cloned()) {
             let media_dir = st.media_dir.clone();
-            st.log.record_hover(&media_dir, &term, &term, &entry.zh_explain, &entry.phonetic, "");
+            if st.log.record_hover(&media_dir, &term, &term, &entry.zh_explain, &entry.phonetic, "") {
+                let _ = app.emit("lyrics-profile-updated", ());
+            }
             let entry_text = format!("{} {} {}\n{}\n{}", entry.word, entry.phonetic, entry.cefr, entry.zh_explain, entry.definition);
             if !active_lyric || trimmed.starts_with("查词 ") || st.settings.ai_mode == "off" {
                 return BotReply::text(entry_text.trim());
@@ -1272,7 +1390,8 @@ fn bot_command_sync(
     }
     let lyric_hint = if phrase_hints.is_empty() {
         line.map(|line| explain_line_fast(
-            line, song.map_or("", |song| song.grammar_focus.as_str()),
+            line, song.map_or("", |song| song.grammar_focus.as_str()), &st.settings.study_level,
+            song.and_then(|song| song.analysis.vocabulary.level),
         ))
     } else {
         Some(phrase_hints.join("\n"))
@@ -1383,6 +1502,15 @@ mod singo_tests {
         assert_eq!(singo::explicit_song_search("这句歌词是什么意思？"), None);
         assert!(!valid_track_selection("ABBA"));
         assert!(valid_track_selection("ABBA - Dancing Queen"));
+    }
+
+    #[test]
+    fn vocabulary_questions_address_the_current_song_not_generic_cefr() {
+        assert!(singo::song_vocabulary_question("这首歌为什么算 B1？"));
+        assert!(singo::song_vocabulary_question("为什么标出 remarkable？"));
+        assert!(singo::song_vocabulary_question("歌词词汇分布"));
+        assert!(!singo::song_vocabulary_question("B1 是什么意思？"));
+        assert!(!singo::song_vocabulary_question("推荐几首 B1 歌曲"));
     }
 
     #[test]
@@ -1539,6 +1667,7 @@ mod singo_tests {
         assert_eq!(settings.volume, 21);
         assert!(settings.study_level.is_empty());
         assert!(settings.study_style.is_empty());
+        assert_eq!(settings.loop_mode, "list");
     }
 }
 
@@ -1570,37 +1699,17 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle_bot" => {
-                        if let Some(w) = app.get_webview_window("bot") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
+                        window_preferences::toggle(app, "bot");
                     }
                     "toggle_lyrics" => {
-                        if let Some(w) = app.get_webview_window("lyrics") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
+                        window_preferences::toggle(app, "lyrics");
                     }
                     "toggle_chat" => {
-                        if let Some(w) = app.get_webview_window("lyrics") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        window_preferences::set_visible(app, "lyrics", true);
                         let _ = app.emit("switch-card-tab", "chat");
                     }
                     "open_settings" => {
-                        if let Some(w) = app.get_webview_window("lyrics") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        window_preferences::set_visible(app, "lyrics", true);
                         let _ = app.emit("open-settings", ());
                     }
                     "toggle_play" => {
@@ -1620,6 +1729,7 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        window_preferences::save_bounds(app);
                         if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
                             st_m.lock().unwrap().audio.close();
                         }
@@ -1634,54 +1744,19 @@ fn main() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("bot") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
+                        window_preferences::toggle(tray.app_handle(), "bot");
                     }
                 })
                 .build(app)?;
 
-            // Position Bot and Lyrics side-by-side without overlap on startup
-            if let Some(bot_win) = app.get_webview_window("bot") {
-                if let Ok(Some(mon)) = bot_win.current_monitor() {
-                    let sf = mon.scale_factor();
-                    let sw = (mon.size().width as f64 / sf) as i32;
-                    let sh = (mon.size().height as f64 / sf) as i32;
-                    let mp = mon.position();
-                    let mx = (mp.x as f64 / sf) as i32;
-                    let my = (mp.y as f64 / sf) as i32;
-
-                    let bot_x = mx + (sw / 2) - 350;
-                    let bot_y = my + (sh / 2) - 132;
-                    let lyr_x = bot_x + 284;
-                    let lyr_y = my + (sh / 2) - 235;
-
-                    let _ = bot_win.set_position(tauri::Position::Logical(
-                        tauri::LogicalPosition::new(bot_x as f64, bot_y as f64),
-                    ));
-                    if let Some(lyr_win) = app.get_webview_window("lyrics") {
-                        let _ = lyr_win.set_position(tauri::Position::Logical(
-                            tauri::LogicalPosition::new(lyr_x as f64, lyr_y as f64),
-                        ));
-                        let _ = lyr_win.show();
-                    }
-                }
-                let _ = bot_win.show();
-                let _ = bot_win.set_focus();
-            }
+            window_preferences::setup(app.handle());
 
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                window_preferences::set_visible(window.app_handle(), window.label(), false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1707,10 +1782,14 @@ fn main() {
             bot_command,
             confirm_chat_import,
             toggle_lyrics_window,
+            hide_current_window,
             open_chat_tab,
             get_settings,
             save_settings,
+            save_placement_level,
             get_quiz_question,
+            get_level_advice,
+            answer_quiz,
             finish_quiz,
             onboard_recommend,
             quit_app,

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -18,6 +18,32 @@ pub struct Token {
     pub definition: String,
     #[serde(rename = "type", default)]
     pub kind: String,
+    #[serde(skip_deserializing)]
+    pub vocabulary_focus: bool,
+    #[serde(skip_deserializing)]
+    pub vocabulary_review: bool,
+}
+
+impl Token {
+    fn vocabulary_key(&self) -> Option<(String, String)> {
+        if matches!(self.kind.as_str(), "punct" | "onomatopoeia") || self.cefr == "VOCAL"
+            || !self.text.chars().any(char::is_alphabetic) {
+            return None;
+        }
+        let text = self.text.to_lowercase();
+        let lemma = if self.lemma.trim().is_empty() { text.clone() } else { self.lemma.trim().to_lowercase() };
+        Some((lemma, text))
+    }
+
+    pub fn focus_for(&self, study_level: &str, song_level: Option<&str>) -> bool {
+        level_rank(study_level).or_else(|| song_level.and_then(level_rank)).zip(level_rank(&self.cefr))
+            .is_some_and(|(base, rank)| rank > base)
+    }
+
+    pub fn needs_review(&self, log: &StudyLog) -> bool {
+        self.vocabulary_key().and_then(|(lemma, _)| log.words.get(&lemma))
+            .is_some_and(WordStat::needs_review)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +71,119 @@ pub struct SongAnalysis {
     pub metrics: SongMetrics,
     #[serde(default)]
     pub lines: Vec<LyricLine>,
+    #[serde(skip_deserializing)]
+    pub vocabulary: SongVocabulary,
+}
+
+const LEVELS: [&str; 6] = ["A1", "A2", "B1", "B2", "C1", "C2"];
+
+pub fn level_rank(level: &str) -> Option<usize> {
+    LEVELS.iter().position(|known| level.eq_ignore_ascii_case(known))
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SongVocabulary {
+    pub level: Option<&'static str>,
+    pub explanation: String,
+}
+
+impl SongAnalysis {
+    fn refresh_vocabulary(&mut self, oxford: &HashMap<String, DictEntry>) {
+        let mut distinct: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        for word in self.lines.iter().flat_map(|line| &line.tokens) {
+            let Some((lemma, text)) = word.vocabulary_key() else { continue };
+            let rank = oxford.get(&lemma).or_else(|| oxford.get(&text))
+                .and_then(|entry| level_rank(&entry.cefr));
+            distinct.entry(lemma).and_modify(|old| {
+                if let Some(rank) = rank {
+                    *old = Some(old.map_or(rank, |old| rank.min(old)));
+                }
+            }).or_insert(rank);
+        }
+        let mut counts = [0; LEVELS.len()];
+        for rank in distinct.values().flatten() {
+            counts[*rank] += 1;
+        }
+        let known = counts.iter().sum::<usize>();
+        let unknown = distinct.len() - known;
+        let mut cumulative = 0;
+        let baseline = if known == 0 || known < unknown {
+            None
+        } else {
+            counts.iter().position(|count| {
+                cumulative += count;
+                cumulative * 5 >= known * 4
+            })
+        };
+        for word in self.lines.iter_mut().flat_map(|line| &mut line.tokens) {
+            let Some((lemma, _)) = word.vocabulary_key() else { continue };
+            word.cefr = distinct[&lemma].map_or("UNLISTED", |rank| LEVELS[rank]).into();
+        }
+        let breakdown = LEVELS.iter().zip(counts).filter(|(_, count)| *count > 0)
+            .map(|(level, count)| format!("{level} {count}")).collect::<Vec<_>>().join("、");
+        let mut explanation = format!("按本地 Oxford 5000 词表统计，重复词按词元只计一次。\n已分级 {known} 个，未分级 {unknown} 个。");
+        if !breakdown.is_empty() {
+            explanation.push_str(&format!("\n分布：{breakdown}。"));
+        }
+        if let Some(base) = baseline {
+            let level = LEVELS[base];
+            explanation.push_str(&format!(
+                "\n词汇参考 {level}。已分级词元中，{cumulative}/{known} 为 {level} 或以下。{level} 是达到 80% 的最低级别。"
+            ));
+        } else {
+            explanation.push_str("\n词表覆盖不足，暂不估级。至少一半词元有等级时才估级。");
+        }
+        explanation.push_str("\n这是词汇参考。语速、唱法、语法和词在歌词里的具体义项可能影响实际难度。");
+        self.vocabulary = SongVocabulary { level: baseline.map(|base| LEVELS[base]), explanation };
+    }
+
+    pub fn vocabulary_report(&self, study_level: &str, log: &StudyLog) -> String {
+        let mut text = self.vocabulary.explanation.clone();
+        if level_rank(study_level).is_some() {
+            text.push_str(&format!("\n你的学习级别是 {study_level}。高于这一级的已分级词会高亮。"));
+        } else if let Some(level) = self.vocabulary.level {
+            text.push_str(&format!("\n学习级别未设置，暂以本曲词汇参考 {level} 标注重点词。"));
+        }
+        for (label, review) in [("重点词", false), ("待复习", true)] {
+            let mut seen = HashSet::new();
+            let samples: Vec<_> = self.lines.iter().flat_map(|line| &line.tokens)
+                .filter(|word| if review { word.needs_review(log) } else { word.focus_for(study_level, self.vocabulary.level) })
+                .filter(|word| word.vocabulary_key().is_some_and(|(lemma, _)| seen.insert(lemma)))
+                .take(9).map(|word| word.text.as_str()).collect();
+            if !samples.is_empty() {
+                let more = if samples.len() > 8 { "等" } else { "" };
+                text.push_str(&format!("\n{label}：{}{more}。", samples[..samples.len().min(8)].join("、")));
+            }
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vocabulary_estimate_and_highlights_use_the_same_verified_lemmas() {
+    let oxford = [("i", "A1"), ("a", "A1"), ("book", "A2"), ("notice", "B1"), ("remarkable", "B2")]
+        .into_iter().map(|(word, level)| (word.into(), DictEntry { cefr: level.into(), ..DictEntry::default() }))
+        .collect();
+    let mut analysis: SongAnalysis = serde_json::from_value(serde_json::json!({
+        "lines": [{"time": 0, "tokens": [
+            {"text":"I"}, {"text":"a"}, {"text":"book"}, {"text":"books", "lemma":"book"},
+            {"text":"noticed", "lemma":"notice"}, {"text":"remarkable"}, {"text":"unlisted", "cefr":"ADVANCED"},
+            {"text":"ooh", "type":"onomatopoeia"}, {"text":".", "type":"punct"}
+        ]}]
+    })).unwrap();
+    analysis.refresh_vocabulary(&oxford);
+    assert_eq!(analysis.vocabulary.level, Some("B1"));
+    assert!(analysis.vocabulary.explanation.contains("4/5 为 B1 或以下"));
+    assert!(analysis.vocabulary.explanation.contains("未分级 1 个"));
+    assert_eq!(analysis.lines[0].tokens.iter().filter(|t| t.focus_for("B1", analysis.vocabulary.level))
+        .map(|t| t.text.as_str()).collect::<Vec<_>>(), ["remarkable"]);
+    assert!(!analysis.lines[0].tokens[2].focus_for("B1", analysis.vocabulary.level));
+    assert!(analysis.lines[0].tokens[2].focus_for("A1", analysis.vocabulary.level));
+    assert_eq!(analysis.lines[0].tokens[6].cefr, "UNLISTED");
+    analysis.refresh_vocabulary(&HashMap::new());
+    assert!(analysis.vocabulary.level.is_none());
+    assert!(!analysis.lines[0].tokens.iter().any(|t| t.focus_for("", analysis.vocabulary.level)));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,25 +207,7 @@ pub struct Song {
 
 impl Song {
     pub fn level_badge(&self) -> String {
-        let tier = self.analysis.metrics.difficulty_tier.as_str();
-        let (ielts, cefr) = match tier {
-            "C1 冲刺" => ("雅思 7.5–8.5", "C1"),
-            "B2-C1 进阶" => ("雅思 6.5–7.5", "B2–C1"),
-            "B1-B2 巩固" => ("雅思 5.5–6.5", "B1–B2"),
-            "A2-B1 基础" => ("雅思 4.5–5.5", "A2–B1"),
-            _ => {
-                if self.ielts_band.contains("7.5") {
-                    ("雅思 7.5–8.5", "C1")
-                } else if self.ielts_band.contains("6.5") {
-                    ("雅思 6.5–7.5", "B2–C1")
-                } else if self.ielts_band.contains("5.5") {
-                    ("雅思 5.5–6.5", "B1–B2")
-                } else {
-                    ("雅思 4.5–5.5", "A2–B1")
-                }
-            }
-        };
-        format!("{} · {}", ielts, cefr)
+        self.analysis.vocabulary.level.map_or("词汇暂未估级".into(), |level| format!("词汇参考 {level}"))
     }
 
     pub fn mp3_path(&self, media_dir: &Path) -> Option<PathBuf> {
@@ -97,7 +218,7 @@ impl Song {
     }
 }
 
-pub fn load_songs(media_dir: &Path) -> Vec<Song> {
+pub fn load_songs(media_dir: &Path, oxford: &HashMap<String, DictEntry>) -> Vec<Song> {
     let lib_path = media_dir.join("library.json");
     let Ok(raw) = fs::read_to_string(&lib_path) else {
         return Vec::new();
@@ -106,6 +227,9 @@ pub fn load_songs(media_dir: &Path) -> Vec<Song> {
         return Vec::new();
     };
     let mut songs: Vec<Song> = map.into_values().collect();
+    for song in &mut songs {
+        song.analysis.refresh_vocabulary(oxford);
+    }
     songs.sort_by(|a, b| a.title.cmp(&b.title));
     songs
 }
@@ -155,7 +279,10 @@ impl DictionaryStore {
             if let Ok(map) = serde_json::from_str::<HashMap<String, OxfordRaw>>(&raw) {
                 for item in map.into_values() {
                     let w = item.word.trim().to_lowercase();
-                    if !w.is_empty() && !oxford.contains_key(&w) {
+                    let cefr = item.cefr.trim().to_uppercase();
+                    if !w.is_empty() && oxford.get(&w).is_none_or(|old: &DictEntry| {
+                        level_rank(&cefr).unwrap_or(usize::MAX) < level_rank(&old.cefr).unwrap_or(usize::MAX)
+                    }) {
                         let phon = if !item.phon_n_am.is_empty() {
                             item.phon_n_am
                         } else {
@@ -165,7 +292,7 @@ impl DictionaryStore {
                             w.clone(),
                             DictEntry {
                                 word: w,
-                                cefr: item.cefr.trim().to_uppercase(),
+                                cefr,
                                 phonetic: phon,
                                 zh_explain: String::new(),
                                 definition: item.definition,
@@ -329,6 +456,20 @@ pub struct WordStat {
     pub phonetic: String,
     #[serde(default)]
     pub song: String,
+    #[serde(default)]
+    pub quiz_correct: u32,
+    #[serde(default)]
+    pub quiz_wrong: u32,
+    #[serde(default)]
+    pub quiz_last_seen: u64,
+}
+
+impl WordStat {
+    fn needs_review(&self) -> bool {
+        let recent = now_ts().saturating_sub(self.last_seen) <= 30 * 86_400;
+        (recent && self.count >= 3 && self.quiz_correct == 0)
+            || (self.quiz_wrong >= 2 && self.quiz_wrong >= self.quiz_correct)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -366,22 +507,36 @@ impl StudyLog {
         }
     }
 
-    pub fn record_hover(&mut self, media_dir: &Path, word: &str, lemma: &str, zh: &str, phon: &str, song: &str) {
+    pub fn record_hover(&mut self, media_dir: &Path, word: &str, lemma: &str, zh: &str, phon: &str, song: &str) -> bool {
         let key = if lemma.is_empty() { word } else { lemma }.trim().to_lowercase();
         if key.len() <= 1 {
-            return;
+            return false;
         }
         let e = self.words.entry(key.clone()).or_insert_with(|| WordStat {
             word: word.to_string(),
             lemma: key,
             ..Default::default()
         });
-        e.count += 1;
+        let before = e.needs_review();
+        e.count = e.count.saturating_add(1);
         e.last_seen = now_ts();
         if !zh.is_empty() { e.zh = zh.to_string(); }
         if !phon.is_empty() { e.phonetic = phon.to_string(); }
         if !song.is_empty() { e.song = song.to_string(); }
+        let changed = before != e.needs_review();
         self.save(media_dir);
+        changed
+    }
+
+    pub fn record_quiz(&mut self, media_dir: &Path, lemma: &str, correct: bool) -> bool {
+        let Some(word) = self.words.get_mut(lemma) else { return false };
+        let before = word.needs_review();
+        let count = if correct { &mut word.quiz_correct } else { &mut word.quiz_wrong };
+        *count = count.saturating_add(1);
+        word.quiz_last_seen = now_ts();
+        let changed = before != word.needs_review();
+        self.save(media_dir);
+        changed
     }
 
     pub fn record_play(&mut self, media_dir: &Path, song_id: &str) {
@@ -400,7 +555,7 @@ impl StudyLog {
 }
 
 // --- Fast Zero-Hallucination Helper + Bot Intent Router ---
-pub fn explain_line_fast(line: &LyricLine, grammar_focus: &str) -> String {
+pub fn explain_line_fast(line: &LyricLine, grammar_focus: &str, study_level: &str, song_level: Option<&str>) -> String {
     let text = line.raw_text.as_str();
     let low = text.to_lowercase();
     let mut notes = Vec::new();
@@ -429,12 +584,17 @@ pub fn explain_line_fast(line: &LyricLine, grammar_focus: &str) -> String {
     let mut seen = HashSet::new();
     let mut hi = Vec::new();
     for t in &line.tokens {
-        if (t.cefr == "C1" || t.cefr == "B2") && seen.insert(t.text.to_lowercase()) {
-            hi.push(format!("{}({})", t.text, t.cefr));
+        if t.focus_for(study_level, song_level) && seen.insert(t.text.to_lowercase()) {
+            let label = format!("{} ({})", t.text, t.cefr);
+            hi.push(if t.definition.trim().is_empty() {
+                label
+            } else {
+                format!("{label}：{}", t.definition.trim())
+            });
         }
     }
     if !hi.is_empty() {
-        notes.push(format!("📘 进阶词: {}", hi.join("、")));
+        notes.push(format!("本句词汇（词典参考）\n{}", hi.join("\n")));
     }
 
     if !grammar_focus.is_empty() {
@@ -454,7 +614,6 @@ pub fn recommend_song<'a>(songs: &'a [Song], log: &StudyLog, keyword: &str) -> O
     for s in songs {
         let mut score = 0i32;
         let mut reasons = Vec::new();
-        let tier = s.analysis.metrics.difficulty_tier.as_str();
         let plays = log.songs.get(&s.id).map(|x| x.plays).unwrap_or(0);
 
         if !kw.is_empty() {
@@ -465,15 +624,11 @@ pub fn recommend_song<'a>(songs: &'a [Song], log: &StudyLog, keyword: &str) -> O
             }
         }
 
-        if tier.contains("B2-C1") {
-            score += 30;
-            reasons.push("最契合 B1–B2 进阶区".to_string());
-        } else if tier.contains("C1") {
-            score += 24;
-            reasons.push("C1 高阶冲刺".to_string());
-        } else {
-            score += 14;
-            reasons.push("基础巩固".to_string());
+        if let Some(level) = s.analysis.vocabulary.level {
+            if let Some((target, rank)) = level_rank(keyword).zip(level_rank(level)) {
+                score += 30i32.saturating_sub(target.abs_diff(rank) as i32 * 10);
+            }
+            reasons.push(format!("歌词词汇参考 {level}"));
         }
 
         if !s.grammar_focus.is_empty() {
@@ -509,6 +664,16 @@ pub struct AppSettings {
     pub study_level: String,
     #[serde(default)]
     pub study_style: String,
+    #[serde(default)]
+    pub study_ielts: String,
+    #[serde(default = "default_loop_mode")]
+    pub loop_mode: String,
+    #[serde(default)]
+    pub windows: crate::window_preferences::WindowPreferences,
+}
+
+fn default_loop_mode() -> String {
+    "list".into()
 }
 
 fn default_ai_mode() -> String {
@@ -529,6 +694,9 @@ impl Default for AppSettings {
             volume: default_volume(),
             study_level: String::new(),
             study_style: String::new(),
+            study_ielts: String::new(),
+            loop_mode: default_loop_mode(),
+            windows: Default::default(),
         }
     }
 }
@@ -543,18 +711,97 @@ impl AppSettings {
         if !matches!(settings.ai_mode.as_str(), "off" | "advanced" | "api") {
             settings.ai_mode = default_ai_mode();
         }
+        if !matches!(settings.loop_mode.as_str(), "list" | "shuffle" | "single" | "sentence") {
+            settings.loop_mode = default_loop_mode();
+        }
+        if level_rank(&settings.study_level).is_none() {
+            settings.study_level.clear();
+        } else {
+            settings.study_level.make_ascii_uppercase();
+        }
         settings
     }
 
     pub fn save(&self, media_dir: &Path) {
-        if fs::create_dir_all(media_dir).is_err() {
-            return;
+        let _ = self.try_save(media_dir);
+    }
+
+    pub fn try_save(&self, media_dir: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
+        fs::create_dir_all(media_dir).map_err(|error| error.to_string())?;
+        let pending = media_dir.join(format!("settings.{}.tmp", std::process::id()));
+        fs::write(&pending, json).map_err(|error| error.to_string())?;
+        fs::rename(pending, media_dir.join("settings.json")).map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LevelAdvice {
+    pub level: &'static str,
+    pub reason: String,
+}
+
+pub fn valid_ielts(input: &str) -> bool {
+    input.parse::<f32>().is_ok_and(|band| (0.0..=9.0).contains(&band) && (band * 2.0).fract() == 0.0)
+}
+
+pub fn ielts_advice(input: &str) -> Option<LevelAdvice> {
+    if !valid_ielts(input) {
+        return None;
+    }
+    let band: f32 = input.parse().ok()?;
+    let level = if band >= 8.5 { "C2" } else if band >= 7.0 { "C1" }
+        else if band >= 5.5 { "B2" } else if band >= 4.0 { "B1" } else { return None };
+    Some(LevelAdvice { level, reason: format!("IELTS 总分 {band} 可参考 {level}，可按实际歌词理解情况调整。") })
+}
+
+pub fn practice_advice(study_level: &str, log: &StudyLog, dict: &DictionaryStore) -> Option<LevelAdvice> {
+    let current = level_rank(study_level)?;
+    let recent = now_ts().saturating_sub(90 * 86_400);
+    let mut reviewed = [0u32; LEVELS.len()];
+    let mut mastered = [0u32; LEVELS.len()];
+    for (lemma, word) in &log.words {
+        let attempts = u64::from(word.quiz_correct) + u64::from(word.quiz_wrong);
+        if word.quiz_last_seen < recent || attempts < 2 {
+            continue;
         }
-        let p = media_dir.join("settings.json");
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(p, json);
+        let Some(rank) = dict.oxford.get(lemma).and_then(|entry| level_rank(&entry.cefr)) else { continue };
+        reviewed[rank] += 1;
+        mastered[rank] += u32::from(u64::from(word.quiz_correct) * 5 >= attempts * 4);
+    }
+    if current > 0 && reviewed[current] >= 8 && mastered[current] * 5 < reviewed[current] * 3 {
+        let level = LEVELS[current - 1];
+        return Some(LevelAdvice { level, reason: format!("反复练过的 {} 个 {study_level} 词中，只有 {} 个的答对率达到 80%。可暂用 {level} 练歌词。", reviewed[current], mastered[current]) });
+    }
+    if let Some(next) = LEVELS.get(current + 1) {
+        let (total, passed) = (reviewed[current + 1], mastered[current + 1]);
+        if total >= 8 && passed * 5 >= total * 4 {
+            return Some(LevelAdvice { level: next, reason: format!("反复练过的 {total} 个 {next} 词中，{passed} 个的答对率达到 80%。可试用 {next} 练歌词。") });
         }
     }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn profile_advice_requires_multiple_distinct_recent_quiz_results() {
+    let mut dict = DictionaryStore { oxford: HashMap::new(), cache: HashMap::new(), cache_path: PathBuf::new() };
+    let mut log = StudyLog::default();
+    for idx in 0..8 {
+        let lemma = format!("term{idx}");
+        dict.oxford.insert(lemma.clone(), DictEntry { cefr: "B2".into(), ..DictEntry::default() });
+        log.words.insert(lemma, WordStat { count: 10, last_seen: now_ts(), ..WordStat::default() });
+    }
+    assert!(practice_advice("B1", &log, &dict).is_none());
+    for word in log.words.values_mut() {
+        word.quiz_correct = 2;
+        word.quiz_last_seen = now_ts();
+    }
+    assert_eq!(practice_advice("B1", &log, &dict).unwrap().level, "B2");
+    log.words.remove("term0");
+    assert!(practice_advice("B1", &log, &dict).is_none());
+    assert_eq!(ielts_advice("6.5").unwrap().level, "B2");
+    assert!(ielts_advice("7.2").is_none());
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -564,6 +811,8 @@ pub struct QuizQuestion {
     pub song: String,
     pub options: Vec<String>,
     pub correct_idx: usize,
+    #[serde(skip_serializing)]
+    pub lemma: String,
 }
 
 pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuestion> {
@@ -575,7 +824,8 @@ pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuest
     if candidates.is_empty() {
         return None;
     }
-    candidates.sort_by(|a, b| b.count.cmp(&a.count).then(b.last_seen.cmp(&a.last_seen)));
+    candidates.sort_by(|a, b| a.quiz_last_seen.cmp(&b.quiz_last_seen)
+        .then(b.count.cmp(&a.count)).then(a.lemma.cmp(&b.lemma)));
     let seed = (now_ts() as usize) % candidates.len().min(8);
     let target = candidates[seed];
 
@@ -626,6 +876,7 @@ pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuest
         song: target.song.clone(),
         options,
         correct_idx,
+        lemma: target.lemma.clone(),
     })
 }
 

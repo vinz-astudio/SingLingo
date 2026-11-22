@@ -201,7 +201,7 @@ window.addEventListener("mouseup", async () => {
   downPos = null;
 });
 
-document.getElementById("btnClose").addEventListener("click", () => appWin.hide());
+document.getElementById("btnClose").addEventListener("click", () => invoke("hide_current_window"));
 document.getElementById("btnPrevLine").addEventListener("click", async () => renderState(await invoke("prev_line")));
 document.getElementById("btnNextLine").addEventListener("click", async () => renderState(await invoke("next_line")));
 document.getElementById("btnNextSong").addEventListener("click", async () => renderState(await invoke("next_song")));

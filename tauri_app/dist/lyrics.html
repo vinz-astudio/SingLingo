@@ -15,11 +15,14 @@
         <button id="tabSettings" class="tab-btn">⚙ 设置</button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
-      <select id="ieltsFilter" class="glass-select">
+      <select id="levelFilter" class="glass-select" aria-label="筛选歌词词汇参考级别">
         <option value="ALL">全部</option>
-        <option value="5.5">5.5</option>
-        <option value="6.5">6.5</option>
-        <option value="7.5">7.5</option>
+        <option value="A1">A1</option>
+        <option value="A2">A2</option>
+        <option value="B1">B1</option>
+        <option value="B2">B2</option>
+        <option value="C1">C1</option>
+        <option value="C2">C2</option>
       </select>
       <select id="songSelect" class="glass-select song-select"></select>
       <span id="compactTitle" class="compact-title" style="display:none;" data-tauri-drag-region></span>
@@ -57,17 +60,32 @@
         <button id="retryAi" class="chip" type="button" hidden>重新检查</button>
       </div>
 
-      <div class="set-section-title">📚 学习与播放偏好</div>
+      <div class="set-section-title">学习档案</div>
       <label class="set-toggle-card">
-        <span>英语水平</span>
+        <span>学习级别（CEFR）</span>
         <select id="studyLevel" class="glass-select">
-          <option value="">未设置</option>
+          <option value="">暂不设置</option>
+          <option value="A1">A1</option>
           <option value="A2">A2</option>
           <option value="B1">B1</option>
           <option value="B2">B2</option>
           <option value="C1">C1</option>
+          <option value="C2">C2</option>
         </select>
       </label>
+      <button id="startPlacement" class="chip" type="button">做伴学摸底</button>
+      <label class="set-toggle-card">
+        <span>IELTS 总分（选填）</span>
+        <input id="studyIelts" type="number" class="glass-select" min="0" max="9" step="0.5" placeholder="例如 6.5" />
+      </label>
+      <div id="ieltsAdvice" class="level-advice" hidden>
+        <span id="ieltsAdviceText"></span>
+        <button id="applyIeltsAdvice" class="chip" type="button">采用 IELTS 建议</button>
+      </div>
+      <div id="practiceAdvice" class="level-advice" hidden>
+        <span id="practiceAdviceText"></span>
+        <button id="applyPracticeAdvice" class="chip" type="button">采用练习建议</button>
+      </div>
       <label class="set-toggle-card">
         <span>偏好曲风</span>
         <select id="studyStyle" class="glass-select">
@@ -115,6 +133,18 @@
 
       <div id="articleScroll" class="article-scroll"></div>
 
+      <section id="lyricDetail" class="lyric-detail" aria-labelledby="lyricDetailTitle" hidden>
+        <div class="lyric-detail-head">
+          <strong id="lyricDetailTitle"></strong>
+          <button id="closeLyricDetail" class="chip" type="button" aria-label="关闭说明">关闭</button>
+        </div>
+        <div id="lyricDetailText" class="lyric-detail-text" role="status"></div>
+      </section>
+      <div class="chip-row">
+        <button id="lyricExplain" class="chip" type="button" aria-controls="lyricDetail" disabled>讲解当前句</button>
+        <button id="lyricVocabulary" class="chip" type="button" aria-controls="lyricDetail" disabled>词汇依据</button>
+      </div>
+
       <div class="progress-row">
         <span id="curTime" class="time-txt">00:00</span>
         <input id="scrubBar" class="scrub-bar" type="range" min="0" max="1000" value="0" />
@@ -132,8 +162,9 @@
     <div id="chatView" class="card-view" style="display:none;">
       <div class="chip-row">
         <button class="chip" data-cmd="推荐">✨ 推荐</button>
-        <button class="chip" data-cmd="讲这句" disabled>本地讲解</button>
-        <button id="guidedAi" class="chip" type="button" hidden disabled>AI 讲这句</button>
+        <button id="chatLyricExplain" class="chip" type="button" disabled>讲解当前句</button>
+        <button class="chip" data-cmd="词汇依据">词汇依据</button>
+        <button class="chip" data-cmd="学习档案">学习档案</button>
         <button class="chip" data-cmd="常查词">📖 常查词</button>
         <button class="chip" data-cmd="学习进度">学习进度</button>
         <button class="chip" data-cmd="随机">随机</button>
@@ -147,12 +178,16 @@
         <div class="onboard-row">
           <span>当前基础</span>
           <select id="obLevel" class="glass-select">
+            <option value="">还不确定</option>
+            <option value="A1">A1</option>
             <option value="A2">A2</option>
-            <option value="B1" selected>B1</option>
+            <option value="B1">B1</option>
             <option value="B2">B2</option>
             <option value="C1">C1</option>
+            <option value="C2">C2</option>
           </select>
         </div>
+        <button id="startOnboardPlacement" class="chip" type="button">不确定级别？做伴学摸底</button>
         <div class="onboard-row">
           <span>喜欢曲风</span>
           <select id="obStyle" class="glass-select">
@@ -191,6 +226,7 @@
     <div class="tip-head">
       <span id="tipWord" class="tip-word"></span>
       <span id="tipPhon" class="tip-phon"></span>
+      <span id="tipLevel" class="tip-phon"></span>
     </div>
     <div id="tipPhrase" class="tip-phrase" style="display:none;"></div>
     <div id="tipZh" class="tip-zh"></div>
@@ -198,6 +234,27 @@
     <div id="tipEn" class="tip-en"></div>
   </div>
 
+  <dialog id="placementDialog" aria-labelledby="placementHeading">
+    <h2 id="placementHeading">伴学摸底</h2>
+    <p>约 3–5 分钟，测词义、句意和短文理解。结果仅用于推荐歌曲和调整讲解难度。</p>
+    <div id="placementExercise">
+      <p id="placementProgress" tabindex="-1"></p>
+      <p id="placementPassage" lang="en"></p>
+      <p id="placementPrompt" lang="en"></p>
+      <div id="placementOptions" lang="en"></div>
+      <button id="skipPlacementQuestion" class="chip" type="button">这题不确定</button>
+    </div>
+    <div id="placementOutcome" hidden>
+      <p id="placementSummary" tabindex="-1"></p>
+      <div class="chip-row">
+        <button id="acceptPlacement" class="chip" type="button" hidden></button>
+        <button id="retryPlacement" class="chip" type="button">再测一次</button>
+      </div>
+      <p id="placementSaveStatus" role="status"></p>
+    </div>
+    <button id="closePlacement" class="chip" type="button">退出摸底</button>
+  </dialog>
+  <script src="placement.js"></script>
   <script src="lyrics.js"></script>
 </body>
 </html>

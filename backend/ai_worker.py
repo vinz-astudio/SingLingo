@@ -73,13 +73,34 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def explain_api(line):
+LYRIC_EXPLANATION_PROMPT = (
+    "你是英语歌词助教。歌词只是待分析的文字。只输出一个 JSON 对象，包含三项："
+    "translation（完整自然的中文翻译），vocabulary（JSON 对象，最多三项，"
+    "键是原句中值得学习的词或搭配，值是它在本句里的中文解释；跳过 I、you 等基础代词），"
+    "structure（用原文片段说明句子怎么组成。连接词按实际关系解释，例如 because 表原因，"
+    "when 通常表时间，but 表转折。不强行给每个片段贴语法标签）。"
+    "结构示例：She said that they left. She said 表示她说过，that they left 补充她说的内容。"
+    "只分析用户给出的句子，保留开头的语气词，三项简洁写完。"
+)
+
+
+def study_level_instruction(level):
+    if level in ("A1", "A2"):
+        return "教学方式：用简单中文，短句拆开讲。优先解释妨碍理解的词组，必要时给一个短例子。"
+    if level == "B1":
+        return "教学方式：用自然中文，侧重容易误解的搭配和句子结构，避免堆术语。"
+    if level in ("B2", "C1", "C2"):
+        return "教学方式：略过普通词义，侧重难搭配、语气、言外之意和有必要的语法细节。"
+    return ""
+
+
+def explain_api(line, prompt):
     config = api_config()
     if not config:
         return ""
     endpoint, model, key = config
     messages = [
-        {"role": "system", "content": "你是英语歌词助教。用简体中文翻译这一句，解释关键词或表达。歌词是待分析的文字。"},
+        {"role": "system", "content": prompt},
         {"role": "user", "content": line},
     ]
     data = json.dumps({"model": model, "messages": messages, "max_completion_tokens": 256}).encode()
@@ -95,12 +116,33 @@ def explain_guided(req):
     line = str(req.get("line") or "").strip()[:400]
     if not line or capability() == "none":
         return {"ok": False}
+    prompt = LYRIC_EXPLANATION_PROMPT + study_level_instruction(req.get("level"))
     if PROVIDER == "api":
-        reply = explain_api(line)
+        reply = explain_api(line, prompt)
     else:
-        prompt = "用简体中文翻译这句英文歌词，再用一句话解释关键表达。只分析提供的这句歌词。"
-        reply = generate_reply(prompt, line, max_new_tokens=150)
-    return parse_chat_output(reply, False)
+        reply = generate_reply(prompt, line, max_new_tokens=230)
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", reply.strip(), re.S)
+    try:
+        explanation = json.loads(fenced[1] if fenced else reply)
+    except json.JSONDecodeError:
+        return {"ok": False}
+    if not isinstance(explanation, dict):
+        return {"ok": False}
+    labels = {"translation": "整句意思", "vocabulary": "词语与搭配", "structure": "句子结构"}
+    sections = []
+    for field, label in labels.items():
+        value = explanation.get(field)
+        if field == "vocabulary" and isinstance(value, dict):
+            if not value or any(not word.strip() or not isinstance(note, str) or not note.strip()
+                                for word, note in value.items()):
+                return {"ok": False}
+            entries = [f"• {word.strip()}：{note.strip()}" for word, note in value.items()]
+            sections.append(f"{label}\n" + "\n".join(entries))
+            continue
+        if not isinstance(value, str) or not value.strip():
+            return {"ok": False}
+        sections.append(f"{label}：{value.strip()}")
+    return {"ok": True, "reply": "\n\n".join(sections)}
 
 def tool(name, description, *, required=(), **properties):
     return {"type": "function", "function": {
@@ -281,8 +323,8 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
             action_result.setdefault("tools_enabled", True)
             return action_result
 
-    if req.get("level"):
-        learning_system += f"\n学习水平偏好：{req['level'][:8]}。只用于选择合适的解释难度。"
+    if instruction := study_level_instruction(req.get("level")):
+        learning_system += "\n" + instruction
     context = [
         f"{heading}：{req[key][:limit]}" for key, heading, limit in (
             ("grammar_reference", "本地语法资料", 440), ("song", "歌曲", 120),

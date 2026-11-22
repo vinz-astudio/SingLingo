@@ -659,6 +659,10 @@ html, body {
 .focus-tokens .tok.hi { color: #c7d2fe; font-weight: 600; }
 .tok:hover,
 .tok.combo-hi { background: rgba(139, 92, 246, 0.45); color: #fff; }
+.tok.review { text-decoration: underline dotted #fbbf24; text-underline-offset: 0.22em; }
+.level-advice { color: #cbd5e1; font-size: 12px; }
+.level-advice .chip { margin: 4px 0; }
+#studyIelts { width: 6.5em; }
 .tok.vocal { font-style: italic; opacity: 0.72; }
 .punct { color: #64748b; }
 
@@ -669,6 +673,27 @@ html, body {
   gap: 8px;
   flex-shrink: 0;
 }
+.lyric-detail {
+  flex: 1 1 130px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid rgba(165, 180, 252, 0.3);
+  border-radius: 8px;
+  background: #182235;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+.lyric-detail[hidden] { display: none; }
+.lyric-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.lyric-detail-text { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-height: 190px) {
+  #lyricsView:has(.lyric-detail:not([hidden])) :is(.line-focus-box, .article-scroll, .grammar-banner, .progress-row) {
+    display: none !important;
+  }
+}
 .time-txt {
   font-size: 10px;
   color: #94a3b8;
@@ -676,6 +701,7 @@ html, body {
 }
 .scrub-bar {
   flex: 1;
+  min-width: 0;
   accent-color: #818cf8;
   height: 4px;
   cursor: pointer;
@@ -828,6 +854,33 @@ html, body {
   justify-content: space-between;
   font-size: 11.5px;
 }
+
+#placementDialog {
+  margin: auto;
+  width: min(420px, calc(100% - 20px));
+  max-height: calc(100% - 20px);
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid #64748b;
+  border-radius: 14px;
+  background: #1e293b;
+  color: #f8fafc;
+  font-size: 13px;
+  line-height: 1.45;
+}
+#placementDialog::backdrop { background: rgba(2, 6, 23, 0.72); }
+#placementDialog h2 { font-size: 16px; }
+#placementDialog p, #placementDialog button { margin-top: 8px; }
+#placementDialog [hidden] { display: none; }
+#placementOptions .chip {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.4;
+}
+#placementPrompt { font-weight: 600; }
+#placementSaveStatus:empty { display: none; }
 
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 999px; }

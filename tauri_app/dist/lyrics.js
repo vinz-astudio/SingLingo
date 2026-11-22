@@ -3,9 +3,25 @@ const { getCurrentWindow } = window.__TAURI__.window;
 const { listen } = window.__TAURI__.event;
 
 const lyrWin = getCurrentWindow();
+const lyricPreferencesKey = "singlingo.lyrics.preferences.v1";
+let lyricPreferences = {};
+try {
+  lyricPreferences = JSON.parse(localStorage.getItem(lyricPreferencesKey) || "{}") || {};
+} catch {}
+
+function saveLyricPreferences() {
+  try {
+    localStorage.setItem(lyricPreferencesKey, JSON.stringify({
+      mode: lyricMode,
+      level: levelFilter.value,
+      tool: studyTool.value,
+    }));
+  } catch {}
+}
+
 let songs = [];
 let state = { song_idx: 0, active_line_idx: 0, pos_ms: 0, len_ms: 1, is_playing: false };
-let lyricMode = "auto"; // "auto" | "line" | "article"
+let lyricMode = ["auto", "line", "article"].includes(lyricPreferences.mode) ? lyricPreferences.mode : "auto";
 let manualScrollUntil = 0;
 let scrubbing = false;
 let lastRenderedSongIdx = -1;
@@ -24,7 +40,8 @@ const settingsView = document.getElementById("settingsView");
 const chatMsgs = document.getElementById("chatMsgs");
 const chatInput = document.getElementById("chatInput");
 const btnMode = document.getElementById("btnMode");
-const ieltsFilter = document.getElementById("ieltsFilter");
+const levelFilter = document.getElementById("levelFilter");
+levelFilter.value = ["A1", "A2", "B1", "B2", "C1", "C2"].includes(lyricPreferences.level) ? lyricPreferences.level : "ALL";
 const songSelect = document.getElementById("songSelect");
 const compactTitle = document.getElementById("compactTitle");
 const grammarBanner = document.getElementById("grammarBanner");
@@ -40,8 +57,14 @@ const tooltip = document.getElementById("wordTooltip");
 const btnSend = document.getElementById("btnSend");
 const conversationInput = document.getElementById("conversationInput");
 const studyToolForm = document.getElementById("studyToolForm");
-const guidedAi = document.getElementById("guidedAi");
-const localLyricHelp = document.querySelector('[data-cmd="讲这句"]');
+const lyricExplain = document.getElementById("lyricExplain");
+const chatLyricExplain = document.getElementById("chatLyricExplain");
+const lyricVocabulary = document.getElementById("lyricVocabulary");
+const lyricDetail = document.getElementById("lyricDetail");
+const lyricDetailTitle = document.getElementById("lyricDetailTitle");
+const lyricDetailText = document.getElementById("lyricDetailText");
+let lyricDetailRevision = 0;
+let lyricDetailBusy = false;
 const aiStatus = document.getElementById("aiStatus");
 const retryAi = document.getElementById("retryAi");
 const studyTool = document.getElementById("studyTool");
@@ -142,16 +165,64 @@ function submitChatInput() {
   if (chatBusy || aiCapability !== "conversation") return;
   const text = chatInput.value;
   chatInput.value = "";
-  sendBotCmd(text, "conversation");
+  if (["讲这句", "翻译这句", "解析这句"].includes(text.trim().replace(/[。！？?!]+$/, ""))) {
+    explainHighlightedLyric();
+  } else {
+    sendBotCmd(text, "conversation");
+  }
 }
 
-async function sendBotCmd(cmd, kind, importId) {
+function explainHighlightedLyric() {
+  const target = highlightedLyric();
+  if (!target) {
+    appendMsg("当前没有歌词可讲。请先选一首有歌词的歌。", false);
+    return;
+  }
+  return sendBotCmd("讲解当前句", "lyric", undefined, target.args);
+}
+
+function highlightedLyric() {
+  const song = songs[state.song_idx];
+  const lineIdx = state.active_line_idx;
+  const line = song?.analysis?.lines?.[lineIdx]?.raw_text?.trim();
+  if (!line) return null;
+  const aiMode = ["guided", "conversation"].includes(aiCapability) ? currentAiMode : null;
+  return { line, args: { songId: song.id, lineIdx, aiMode } };
+}
+
+async function explainInline(allowApi) {
+  const target = highlightedLyric();
+  if (!target || lyricDetailBusy) return;
+  if (!allowApi && target.args.aiMode === "api") target.args.aiMode = null;
+  const revision = ++lyricDetailRevision;
+  lyricDetailBusy = true;
+  lyricDetail.hidden = false;
+  lyricDetail.dataset.kind = "explanation";
+  lyricDetailTitle.textContent = "当前句讲解";
+  lyricDetailText.textContent = `原句：${target.line}\n\n正在讲解…`;
+  lyricDetailText.scrollTop = 0;
+  updateLyricHelpActions();
+  try {
+    const result = await invoke("explain_current_lyric", target.args);
+    if (revision === lyricDetailRevision) lyricDetailText.textContent = result.reply;
+  } catch {
+    if (revision === lyricDetailRevision) {
+      lyricDetailText.textContent = `原句：${target.line}\n\n讲解未完成，请再点一次重试。`;
+    }
+  } finally {
+    lyricDetailBusy = false;
+    updateLyricHelpActions();
+    if (target.args.aiMode) refreshAiStatus();
+  }
+}
+
+async function sendBotCmd(cmd, kind, importId, lyricTarget) {
   const text = cmd.trim();
   if (!text || chatBusy) return;
   chatBusy = true;
   btnSend.disabled = true;
   btnStudyTool.disabled = true;
-  guidedAi.disabled = true;
+  updateLyricHelpActions();
   clearChat.disabled = true;
   appendMsg(text, true);
   const { message, body } = appendMsg("Singo 正在处理…", false);
@@ -166,8 +237,8 @@ async function sendBotCmd(cmd, kind, importId) {
       res = await invoke("search_songs", { query: text });
     } else if (kind === "import") {
       res = await invoke("import_song_candidate", { query: text });
-    } else if (kind === "guided") {
-      res = await invoke("explain_current_lyric");
+    } else if (kind === "lyric") {
+      res = await invoke("explain_current_lyric", lyricTarget);
     } else {
       res = await invoke("bot_command", { cmd: kind === "lookup" ? `查词 ${text}` : text, history });
     }
@@ -183,11 +254,10 @@ async function sendBotCmd(cmd, kind, importId) {
   } catch (err) {
     body.textContent = "请求未完成，请重试。";
   } finally {
-    if (kind === "conversation" || kind === "guided") await refreshAiStatus();
+    if (kind === "conversation" || kind === "lyric") await refreshAiStatus();
     chatBusy = false;
     btnSend.disabled = false;
     btnStudyTool.disabled = false;
-    guidedAi.disabled = false;
     clearChat.disabled = false;
     updateLyricHelpActions();
   }
@@ -196,10 +266,33 @@ async function sendBotCmd(cmd, kind, importId) {
 document.querySelectorAll(".chip[data-cmd]").forEach((c) => {
   c.addEventListener("click", () => sendBotCmd(c.dataset.cmd));
 });
-guidedAi.addEventListener("click", () => sendBotCmd("AI 讲这句", "guided"));
-studyTool.addEventListener("change", () => {
+lyricExplain.addEventListener("click", () => explainInline(true));
+chatLyricExplain.addEventListener("click", explainHighlightedLyric);
+document.getElementById("closeLyricDetail").addEventListener("click", closeLyricDetail);
+lyricVocabulary.addEventListener("click", () => {
+  const song = songs[state.song_idx];
+  if (!song) return;
+  ++lyricDetailRevision;
+  lyricDetail.hidden = false;
+  lyricDetail.dataset.kind = "vocabulary";
+  lyricDetailTitle.textContent = `《${song.title}》的词汇依据`;
+  lyricDetailText.textContent = song.analysis.vocabulary?.explanation || "这首歌暂无词汇统计。";
+  lyricDetailText.scrollTop = 0;
+});
+
+function closeLyricDetail() {
+  ++lyricDetailRevision;
+  lyricDetail.hidden = true;
+}
+function updateStudyToolLabel() {
   studyToolInput.placeholder = studyTool.value === "search" ? "歌名或歌手" : "英文单词或短语";
   studyToolInput.setAttribute("aria-label", studyToolInput.placeholder);
+}
+studyTool.value = lyricPreferences.tool === "lookup" ? "lookup" : "search";
+updateStudyToolLabel();
+studyTool.addEventListener("change", () => {
+  updateStudyToolLabel();
+  saveLyricPreferences();
 });
 studyToolForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -215,6 +308,7 @@ chatInput.addEventListener("keydown", (e) => {
 
 const setQuizEnabled = document.getElementById("setQuizEnabled");
 const studyLevel = document.getElementById("studyLevel");
+const studyIelts = document.getElementById("studyIelts");
 const studyStyle = document.getElementById("studyStyle");
 const quizBox = document.getElementById("quizBox");
 const quizWord = document.getElementById("quizWord");
@@ -229,10 +323,11 @@ function showAiStatus(capability) {
   aiCapability = capability;
   conversationInput.hidden = capability !== "conversation";
   studyToolForm.hidden = capability === "conversation";
-  guidedAi.hidden = capability !== "guided" && capability !== "conversation";
   if (capability === "conversation" && activeInput === studyToolInput) chatInput.focus();
   if (capability !== "conversation" && activeInput === chatInput) studyToolInput.focus();
-  guidedAi.textContent = currentAiMode === "api" ? "用 API 讲这句" : "AI 讲这句";
+  const lyricLabel = capability === "guided" && currentAiMode === "api" ? "用 API 讲解当前句"
+    : capability === "conversation" ? "讲解当前句" : "当前句笔记";
+  lyricExplain.textContent = chatLyricExplain.textContent = lyricLabel;
   tabChat.textContent = capability === "conversation" ? "对话" : "伴学";
   if (capability !== "conversation") {
     chatInput.value = "";
@@ -266,17 +361,44 @@ async function loadSettingsIntoUi() {
   currentAiMode = s.ai_mode || "off";
   setQuizEnabled.checked = s.quiz_enabled !== false;
   studyLevel.value = s.study_level || "";
+  studyIelts.value = s.study_ielts || "";
   studyStyle.value = s.study_style || "";
-  document.getElementById("obLevel").value = s.study_level || "B1";
+  document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
     r.checked = r.value === currentAiMode;
     r.closest(".set-card")?.classList.toggle("selected", r.checked);
   });
-  await refreshAiStatus();
+  await Promise.all([refreshAiStatus(), refreshLevelAdvice()]);
 }
 
 let settingsWrites = Promise.resolve();
+let adviceRevision = 0;
+const levelAdviceRows = ["ielts", "practice"].map((name) => ({
+  name,
+  row: document.getElementById(name + "Advice"),
+  text: document.getElementById(name + "AdviceText"),
+  button: document.getElementById("apply" + name[0].toUpperCase() + name.slice(1) + "Advice"),
+}));
+
+async function refreshLevelAdvice() {
+  const revision = ++adviceRevision;
+  const suggestions = await invoke("get_level_advice").catch(() => ({}));
+  if (revision !== adviceRevision) return;
+  for (const { name, row, text, button } of levelAdviceRows) {
+    const advice = suggestions[name];
+    row.hidden = !advice;
+    text.textContent = advice?.reason || "";
+    button.dataset.level = advice?.level || "";
+    button.disabled = !advice || studyLevel.value === advice.level;
+  }
+}
+
+levelAdviceRows.forEach(({ button }) => button.addEventListener("click", () => {
+  if (!button.dataset.level) return;
+  studyLevel.value = button.dataset.level;
+  return persistSettings();
+}));
 
 async function persistSettings() {
   const checkedRadio = document.querySelector('input[name="aiModeRadio"]:checked');
@@ -292,11 +414,12 @@ async function persistSettings() {
       quizEnabled: setQuizEnabled.checked,
       studyLevel: studyLevel.value,
       studyStyle: studyStyle.value,
+      studyIelts: studyIelts.validity.valid ? studyIelts.value : undefined,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
     await write;
-    if (selected === currentAiMode) await refreshAiStatus();
+    if (selected === currentAiMode) await Promise.all([refreshAiStatus(), refreshLevelAdvice()]);
   } catch {
     await loadSettingsIntoUi();
   }
@@ -307,6 +430,93 @@ document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
 });
 setQuizEnabled.addEventListener("change", persistSettings);
 studyLevel.addEventListener("change", persistSettings);
+
+const placementDialog = document.getElementById("placementDialog");
+const placementProgress = document.getElementById("placementProgress");
+const placementOptions = document.getElementById("placementOptions");
+const placementSummary = document.getElementById("placementSummary");
+const acceptPlacement = document.getElementById("acceptPlacement");
+const closePlacement = document.getElementById("closePlacement");
+const retryPlacement = document.getElementById("retryPlacement");
+const placementSaveStatus = document.getElementById("placementSaveStatus");
+let placement;
+let placementSaving = false;
+
+function renderPlacement() {
+  const { question } = placement;
+  document.getElementById("placementExercise").hidden = !question;
+  document.getElementById("placementOutcome").hidden = Boolean(question);
+  if (question) {
+    placementProgress.textContent = `第 ${placement.answers.length + 1} / ${placementLength} 题`;
+    document.getElementById("placementPassage").textContent = question.passage;
+    document.getElementById("placementPrompt").textContent = question.prompt;
+    placementOptions.replaceChildren(...question.options.map((choice) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chip";
+      button.textContent = choice.label;
+      button.addEventListener("click", () => answerPlacement(choice));
+      return button;
+    }));
+    placementProgress.focus();
+    return;
+  }
+  const { level, near, attempted, correct } = placement.result();
+  const skipped = placementLength - attempted;
+  const score = `答对 ${correct} 题${skipped ? `，${skipped} 题选了「不确定」` : ""}。`;
+  const recommendation = level
+    ? `建议从 ${level} 开始${near ? `，接近 ${near}` : ""}。确认后写入学习档案，之后可在设置中调整。`
+    : "这次还不足以推荐起点。你可以再测一次，或自行选择学习级别。";
+  placementSummary.textContent = score + recommendation;
+  acceptPlacement.hidden = !level;
+  acceptPlacement.textContent = level ? `采用 ${level}` : "";
+  placementSummary.focus();
+}
+
+function answerPlacement(choice) {
+  placement.answer(choice);
+  renderPlacement();
+}
+
+function startPlacement() {
+  placement = new PlacementCheck();
+  placementSaveStatus.textContent = "";
+  if (!placementDialog.open) placementDialog.showModal();
+  renderPlacement();
+}
+
+document.getElementById("startPlacement").addEventListener("click", startPlacement);
+document.getElementById("startOnboardPlacement").addEventListener("click", startPlacement);
+document.getElementById("skipPlacementQuestion").addEventListener("click", () => answerPlacement(null));
+retryPlacement.addEventListener("click", startPlacement);
+closePlacement.addEventListener("click", () => placementDialog.close());
+placementDialog.addEventListener("cancel", (event) => {
+  if (placementSaving) event.preventDefault();
+});
+acceptPlacement.addEventListener("click", async () => {
+  const level = placement.result()?.level;
+  if (!level || placementSaving) return;
+  placementSaving = acceptPlacement.disabled = closePlacement.disabled = retryPlacement.disabled = true;
+  placementSaveStatus.textContent = "正在保存学习级别…";
+  const write = settingsWrites.catch(() => {}).then(() => invoke("save_placement_level", { level }));
+  settingsWrites = write;
+  try {
+    await write;
+    studyLevel.value = level;
+    document.getElementById("obLevel").value = level;
+    placementDialog.close();
+    void refreshLevelAdvice();
+  } catch {
+    placementSaveStatus.textContent = "未能保存学习级别。可以再次点击采用。";
+  } finally {
+    placementSaving = acceptPlacement.disabled = closePlacement.disabled = retryPlacement.disabled = false;
+    if (placementDialog.open) acceptPlacement.focus();
+  }
+});
+
+studyIelts.addEventListener("change", () => {
+  if (studyIelts.reportValidity()) return persistSettings();
+});
 studyStyle.addEventListener("change", persistSettings);
 
 function showQuiz(q) {
@@ -324,6 +534,7 @@ function showQuiz(q) {
     btn.addEventListener("click", () => {
       if (answered) return;
       answered = true;
+      const recorded = invoke("answer_quiz", { choice: idx }).catch(() => {});
       if (idx === q.correct_idx) {
         btn.classList.add("correct");
         quizFeedback.textContent = "✅ 记住了！";
@@ -332,7 +543,11 @@ function showQuiz(q) {
         quizOptions.children[q.correct_idx]?.classList.add("correct");
         quizFeedback.textContent = `💡 正确释义：${q.options[q.correct_idx]}`;
       }
-      setTimeout(() => closeQuiz(true), 1200);
+      setTimeout(async () => {
+        await recorded;
+        await closeQuiz(true);
+        if (activeTab === "settings") refreshLevelAdvice();
+      }, 1200);
     });
     quizOptions.appendChild(btn);
   });
@@ -384,7 +599,7 @@ function effectiveMode() {
 function updateChromeForHeight() {
   if (activeTab !== "lyrics") {
     btnMode.style.display = "none";
-    ieltsFilter.style.display = "none";
+    levelFilter.style.display = "none";
     songSelect.style.display = "none";
     compactTitle.style.display = "block";
     return;
@@ -392,7 +607,7 @@ function updateChromeForHeight() {
   btnMode.style.display = "inline-block";
   const eff = effectiveMode();
   const short = window.innerHeight < 175;
-  ieltsFilter.style.display = short ? "none" : "block";
+  levelFilter.style.display = short ? "none" : "block";
   songSelect.style.display = short ? "none" : "block";
   compactTitle.style.display = short ? "block" : "none";
   grammarBanner.style.display = eff === "article" && !short ? "block" : "none";
@@ -410,15 +625,14 @@ function updateChromeForHeight() {
 }
 
 function populateSongSelect() {
-  const filter = ieltsFilter.value;
+  const filter = levelFilter.value;
   songSelect.innerHTML = "";
   songs.forEach((s, idx) => {
-    const band = String(s.ielts_band || "");
-    if (filter !== "ALL" && !band.includes(filter)) return;
+    const level = s.analysis?.vocabulary?.level;
+    if (filter !== "ALL" && level !== filter) return;
     const opt = document.createElement("option");
     opt.value = idx;
-    const lvl = band || s.analysis?.metrics?.difficulty_tier || "";
-    opt.textContent = `${s.title} — ${s.artist} (${lvl})`;
+    opt.textContent = `${s.title} — ${s.artist}（${level ? `词汇参考 ${level}` : "词汇暂未估级"}）`;
     songSelect.appendChild(opt);
   });
   if (state.song_idx !== null) songSelect.value = state.song_idx;
@@ -442,6 +656,9 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       const songTitle = song?.title || "";
       document.getElementById("tipWord").textContent = tok.text;
       document.getElementById("tipPhon").textContent = tok.phonetic || "";
+      const notes = [tok.cefr === "UNLISTED" ? "词表未分级" : /^[ABC][12]$/.test(tok.cefr) ? tok.cefr : "",
+        tok.vocabulary_focus ? "高于标注所用级别" : "", tok.vocabulary_review ? "待复习" : ""];
+      document.getElementById("tipLevel").textContent = notes.filter(Boolean).join(" · ");
       const tipPhrase = document.getElementById("tipPhrase");
       const tipContext = document.getElementById("tipContext");
       tipPhrase.style.display = "none";
@@ -458,7 +675,7 @@ function attachWordHover(el, tok, line, tokIdx, container) {
         lineText: line.raw_text || "",
         lineTokens: line.tokens.map((t) => t.text),
         tokenIdx: tokIdx,
-        tokKind: tok.kind || "word",
+        tokKind: tok.type || "word",
         grammarFocus: song?.grammar_focus || "",
       });
       if (res.phonetic) document.getElementById("tipPhon").textContent = res.phonetic;
@@ -510,18 +727,17 @@ function renderTokensInto(container, line, lineIdx) {
   line.tokens.forEach((tok, tokIdx) => {
     const span = document.createElement("span");
     span.dataset.tokIdx = tokIdx;
-    if (tok.kind === "punct") {
+    if (tok.type === "punct") {
       span.className = "punct";
       span.textContent = tok.text;
     } else {
-      const hi = tok.cefr === "C1" || tok.cefr === "B2" || tok.cefr === "ADVANCED";
-      const vocal = tok.kind === "onomatopoeia";
-      span.className = `tok${hi ? " hi" : ""}${vocal ? " vocal" : ""}`;
+      const vocal = tok.type === "onomatopoeia";
+      span.className = `tok${tok.vocabulary_focus ? " hi" : ""}${tok.vocabulary_review ? " review" : ""}${vocal ? " vocal" : ""}`;
       span.textContent = tok.text;
       attachWordHover(span, tok, line, tokIdx, container);
       span.addEventListener("click", (e) => {
         e.stopPropagation();
-        invoke("seek_line", { lineIdx });
+        return selectLyricLine(lineIdx);
       });
     }
     container.appendChild(span);
@@ -538,26 +754,31 @@ function renderSongLyrics(song) {
     div.className = "lyric-line";
     div.dataset.idx = idx;
     renderTokensInto(div, line, idx);
-    div.addEventListener("click", () => invoke("seek_line", { lineIdx: idx }));
+    div.addEventListener("click", () => selectLyricLine(idx));
     articleScroll.appendChild(div);
   });
 }
 
+function selectLyricLine(lineIdx) {
+  if (lineIdx === state.active_line_idx) return explainInline(false);
+  return invoke("seek_line", { lineIdx });
+}
+
 function renderLineFocus(song) {
-  if (!song) return;
-  singingBadge.textContent = state.is_playing ? "🎙 Bot 正在唱" : "💬 逐句模式";
-  const line = song.analysis.lines[state.active_line_idx];
-  const next = song.analysis.lines[state.active_line_idx + 1];
+  const line = song?.analysis.lines[state.active_line_idx];
+  const next = song?.analysis.lines[state.active_line_idx + 1];
   if (line) renderTokensInto(focusTokens, line, state.active_line_idx);
+  else focusTokens.textContent = "";
   nextPreview.textContent = next ? `Next: ${next.raw_text}` : "";
 }
 
 function updateLyricHelpActions() {
   const line = songs[state.song_idx]?.analysis?.lines?.[state.active_line_idx]?.raw_text;
   const available = Boolean(line?.trim());
-  guidedAi.disabled = !available || chatBusy;
-  localLyricHelp.disabled = !available || chatBusy;
-  guidedAi.title = localLyricHelp.title = available ? "" : "请先选一首有歌词的歌";
+  lyricExplain.disabled = !available || lyricDetailBusy;
+  chatLyricExplain.disabled = !available || chatBusy;
+  lyricExplain.title = chatLyricExplain.title = available ? "讲解当前播放或选中的歌词" : "请先选一首有歌词的歌";
+  lyricVocabulary.disabled = !songs[state.song_idx];
 }
 
 function applyState(s) {
@@ -565,13 +786,15 @@ function applyState(s) {
   updateLyricHelpActions();
   const song = s.song_idx !== null ? songs[s.song_idx] : null;
   if (s.song_idx !== lastRenderedSongIdx) {
+    closeLyricDetail();
     lastRenderedSongIdx = s.song_idx;
     lastRenderedLineIdx = -1;
     if (songSelect.value != s.song_idx) songSelect.value = s.song_idx;
     renderSongLyrics(song);
   }
 
-  if (s.active_line_idx !== lastRenderedLineIdx || effectiveMode() === "line") {
+  singingBadge.textContent = state.is_playing ? "🎙 Bot 正在唱" : "💬 逐句模式";
+  if (s.active_line_idx !== lastRenderedLineIdx) {
     lastRenderedLineIdx = s.active_line_idx;
     renderLineFocus(song);
     const lines = articleScroll.querySelectorAll(".lyric-line");
@@ -594,17 +817,21 @@ function applyState(s) {
 
 btnMode.addEventListener("click", () => {
   lyricMode = lyricMode === "auto" ? "line" : lyricMode === "line" ? "article" : "auto";
+  saveLyricPreferences();
   updateChromeForHeight();
   applyState(state);
 });
 
-ieltsFilter.addEventListener("change", populateSongSelect);
+levelFilter.addEventListener("change", () => {
+  saveLyricPreferences();
+  populateSongSelect();
+});
 songSelect.addEventListener("change", async () => {
   const idx = Number(songSelect.value);
   applyState(await invoke("load_song", { idx, autoPlay: true }));
 });
 
-document.getElementById("btnHideLyrics").addEventListener("click", () => lyrWin.hide());
+document.getElementById("btnHideLyrics").addEventListener("click", () => invoke("hide_current_window"));
 
 articleScroll.addEventListener("wheel", () => {
   manualScrollUntil = Date.now() + 3000;
@@ -631,13 +858,12 @@ document.getElementById("chatResizeGrip").addEventListener("mousedown", (e) => {
 // Generous grab area: dragging any non-interactive area of the card moves the window
 document.getElementById("lyricsCard").addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
-  if (e.target.closest("button, select, input, option, .tok, .lyric-line, .chip, #resizeGrip, #chatResizeGrip")) return;
+  if (e.target.closest("button, select, input, option, .tok, .lyric-line, .lyric-detail, .chip, #resizeGrip, #chatResizeGrip")) return;
   lyrWin.startDragging();
 });
 
 window.addEventListener("resize", () => {
   updateChromeForHeight();
-  if (songs[state.song_idx]) renderLineFocus(songs[state.song_idx]);
 });
 
 listen("state-changed", (e) => applyState(e.payload));
@@ -646,6 +872,16 @@ listen("songs-updated", async () => {
   populateSongSelect();
   lastRenderedSongIdx = -1;
   applyState(await invoke("get_state"));
+});
+listen("lyrics-profile-updated", async () => {
+  songs = await invoke("get_songs");
+  const song = songs[state.song_idx];
+  lastRenderedLineIdx = -1;
+  renderSongLyrics(song);
+  applyState(state);
+  if (!lyricDetail.hidden && lyricDetail.dataset.kind === "vocabulary" && song) {
+    lyricDetailText.textContent = song.analysis.vocabulary.explanation;
+  }
 });
 
 const onboardBox = document.getElementById("onboardBox");
@@ -667,15 +903,17 @@ btnObGo.addEventListener("click", async () => {
 });
 
 async function init() {
-  await loadSettingsIntoUi();
+  const settingsReady = loadSettingsIntoUi();
   songs = await invoke("get_songs");
   populateSongSelect();
+  lastRenderedSongIdx = -1;
   applyState(await invoke("get_state"));
+  setInterval(async () => applyState(await invoke("get_state")), 120);
+  await settingsReady;
   if (songs.length === 0 && !studyLevel.value) {
     setTab("chat");
     onboardBox.style.display = "flex";
   }
-  setInterval(async () => applyState(await invoke("get_state")), 120);
 }
 
 init();

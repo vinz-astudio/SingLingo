@@ -88,6 +88,24 @@ class ChatProtocolTest(unittest.TestCase):
 
 
 class AiCapabilityTest(unittest.TestCase):
+    @patch("ai_worker.PROVIDER", "advanced")
+    @patch("ai_worker.capability", return_value="conversation")
+    @patch("ai_worker.generate_reply")
+    def test_guided_explanation_requires_translation_vocabulary_and_grammar(self, generate, ready):
+        line = "I heard that you settled down."
+        generate.return_value = "settled down 意思是安定下来。"
+        self.assertFalse(explain_guided({"line": line})["ok"])
+        generate.return_value = json.dumps({
+            "translation": "我听说你已经安定下来了。",
+            "vocabulary": {"settled down": "在这里指过上稳定生活。"},
+            "structure": "heard 后接 that 引导的宾语从句。",
+        })
+        reply = explain_guided({"line": line})["reply"]
+        self.assertIn("整句意思：我听说你已经安定下来了。", reply)
+        self.assertIn("词语与搭配\n• settled down：在这里指过上稳定生活。", reply)
+        self.assertIn("句子结构：heard 后接 that 引导的宾语从句。", reply)
+        self.assertEqual(generate.call_args.args[1], line)
+
     @patch("ai_worker.importlib.util.find_spec", return_value=True)
     @patch("ai_worker.compact_model_installed", return_value=True)
     def test_only_advanced_local_provider_enables_conversation(self, compact, dependency):
@@ -112,9 +130,14 @@ class AiCapabilityTest(unittest.TestCase):
         }, clear=True):
             self.assertEqual(capability(), "guided")
             response = opener.return_value.open.return_value.__enter__.return_value
-            response.read.return_value = b'{"choices":[{"message":{"content":"A translation."}}]}'
+            content = json.dumps({
+                "translation": "你是我的光。",
+                "vocabulary": "light 用作比喻。",
+                "structure": "You are 是主语和系动词。",
+            })
+            response.read.return_value = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
             reply = explain_guided({"line": "You are my light", "history": ["private history"]})
-            self.assertEqual(reply["reply"], "A translation.")
+            self.assertIn("整句意思：你是我的光。", reply["reply"])
             request = opener.return_value.open.call_args.args[0]
             payload = json.loads(request.data)
             self.assertEqual(payload["messages"][-1]["content"], "You are my light")
@@ -122,6 +145,15 @@ class AiCapabilityTest(unittest.TestCase):
             self.assertNotIn("test-secret", request.data.decode())
             self.assertNotIn("tools", payload)
             self.assertEqual(request.get_header("Authorization"), "Bearer test-secret")
+
+    @patch("ai_worker.PROVIDER", "advanced")
+    @patch("ai_worker.capability", return_value="conversation")
+    @patch("ai_worker.generate_reply", return_value="")
+    def test_guided_explanation_uses_distinct_teaching_instructions_by_level(self, generate, ready):
+        explain_guided({"line": "I held back.", "level": "A2"})
+        self.assertIn("短句拆开讲", generate.call_args.args[0])
+        explain_guided({"line": "I held back.", "level": "B2"})
+        self.assertIn("言外之意", generate.call_args.args[0])
 
 
 class SearchTest(unittest.TestCase):

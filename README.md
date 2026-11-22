@@ -28,7 +28,7 @@
 
 ### 可选 API
 
-启动前在环境变量中配置 `SINGO_API_URL`（完整的 HTTPS Chat Completions 地址）、`SINGO_API_MODEL` 和 `SINGO_API_KEY`。然后在「设置」选择「API 歌词讲解」。点击「用 API 讲这句」才会发起请求。请求只包含当前一句歌词和讲解指令。费用取决于所选服务。对话历史、学习记录和密钥不会写入 API 请求正文。
+启动前在环境变量中配置 `SINGO_API_URL`（完整的 HTTPS Chat Completions 地址）、`SINGO_API_MODEL` 和 `SINGO_API_KEY`。然后在「设置」选择「API 歌词讲解」。点击「用 API 讲解当前句」才会发起请求。请求包含当前一句歌词和按学习级别选出的讲解指令。IELTS 分数、练习记录和对话历史保存在本机。密钥只用于请求的认证头。费用取决于所选服务。
 
 ## 测试 Singo
 
