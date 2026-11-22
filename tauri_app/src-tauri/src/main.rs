@@ -2023,7 +2023,17 @@ fn run_ingest_helper(
         action_song_idx: play.then_some(index),
         songs_updated: true,
         suggested_queries: Vec::new(),
-        suggested_actions: Vec::new(),
+        suggested_actions: if !audio {
+            vec![SuggestedAction {
+                label: "重试下载音频".into(),
+                cmd: format!("搜 {artist} - {title}"),
+            }]
+        } else {
+            vec![
+                SuggestedAction { label: "讲解当前句".into(), cmd: "__explain_line__".into() },
+                SuggestedAction { label: "出题造句练习".into(), cmd: "出题造句".into() },
+            ]
+        },
         pending_import_id: None,
     }
 }
@@ -2206,6 +2216,49 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
         ));
     }
 
+    if norm.contains("造句") || norm == "练句" || norm == "考考我" {
+        let top = st.log.top_words(3);
+        let cur_line = st
+            .current_song()
+            .and_then(|s| s.analysis.lines.get(st.active_line_idx))
+            .map(|l| l.raw_text.clone())
+            .unwrap_or_default();
+        let target_word = top.first().map(|w| format!("{}（{}）", w.word, w.zh)).unwrap_or_else(|| "used to（过去常常）".into());
+        let ctx_note = if cur_line.is_empty() {
+            String::new()
+        } else {
+            format!("\n参考当前歌词：{}", cur_line)
+        };
+        return Some(BotReply::with_actions(
+            format!("✍️ 来练一句实战造句：\n请用 **{}** 造一个完整的英文句子，直接发给我，我来帮你批改并给出更地道的表达。{}", target_word, ctx_note),
+            vec![("换个词出题", "出题造句"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+
+    // Flexible search / download intent: 找/下载/我想听 + 歌名或歌手
+    for prefix in ["下载", "搜一首", "找一首", "找一下", "查一下歌", "我想听", "想听"] {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            let q = rest.trim().trim_start_matches(['：', ':', '的', '歌']).trim();
+            if !q.is_empty() && !matches!(q, "歌" | "英文歌" | "一首歌") {
+                if let Some(idx) = st.songs.iter().position(|s| {
+                    s.title.to_lowercase().contains(&q.to_lowercase())
+                        || track_text(&s.artist, &s.title).to_lowercase().contains(&q.to_lowercase())
+                }) {
+                    let label = track_text(&st.songs[idx].artist, &st.songs[idx].title);
+                    st.load_song_inner(idx, true);
+                    let snap = st.snapshot(is_lyrics_visible(app));
+                    let _ = app.emit("state-changed", snap);
+                    return Some(BotReply::with_actions(
+                        format!("🎵 曲库里已有这首歌，已为你开始播放：《{}》", label),
+                        vec![("讲解当前句", "__explain_line__"), ("出题造句练习", "出题造句")],
+                    ));
+                }
+                let base = st.base_dir.clone();
+                return Some(verified_search(&base, q));
+            }
+        }
+    }
+
     // 2. Honest out-of-scope boundary + rich clickable alternatives
     let out_of_scope = [
         "写代码", "写个程序", "python", "javascript", "天气", "新闻", "股票",
@@ -2293,7 +2346,20 @@ fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings
             && !in_library(song.artist, song.title)
             && !in_history(song.artist, song.title)
     }).collect();
-    // If all matching songs are already in library/history and user didn't strictly ask for fresh-only, fall back to un-recommended ones
+    // Broaden gracefully: relax style first, then relax level, never dead-end unless catalog is exhausted
+    if picks.is_empty() {
+        picks = singo::PICKS.iter().filter(|song| {
+            (level.is_empty() || song.level.eq_ignore_ascii_case(level))
+                && (!options.slow || song.slow)
+                && !in_library(song.artist, song.title)
+                && !in_history(song.artist, song.title)
+        }).collect();
+    }
+    if picks.is_empty() {
+        picks = singo::PICKS.iter().filter(|song| {
+            !in_library(song.artist, song.title) && !in_history(song.artist, song.title)
+        }).collect();
+    }
     if picks.is_empty() && !options.fresh {
         picks = singo::PICKS.iter().filter(|song| {
             (level.is_empty() || song.level.eq_ignore_ascii_case(level))

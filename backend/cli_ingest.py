@@ -16,15 +16,30 @@ from library_manager import LibraryManager
 
 def find_track(fetcher, query):
     artist, separator, title = query.partition(" - ")
+    results = fetcher.search_lyrics(
+        query,
+        artist=artist.strip() if separator else None,
+        title=title.strip() if separator else None,
+        raise_on_error=True,
+    )
+    if not results:
+        return None
     if not separator or not artist.strip() or not title.strip():
-        return next(iter(fetcher.search_lyrics(query, raise_on_error=True)), None)
-    artist, title = artist.strip(), title.strip()
-    matches = [
-        item for item in fetcher.search_lyrics(query, artist=artist, title=title, raise_on_error=True)
-        if (item.get("artist_name") or "").strip().casefold() == artist.casefold()
-        and (item.get("track_name") or "").strip().casefold() == title.casefold()
+        return max(results, key=lambda item: bool(item.get("synced_lyrics")), default=None)
+    artist_cf, title_cf = artist.strip().casefold(), title.strip().casefold()
+    exact = [
+        item for item in results
+        if (item.get("artist_name") or "").strip().casefold() == artist_cf
+        and (item.get("track_name") or "").strip().casefold() == title_cf
     ]
-    return max(matches, key=lambda item: bool(item.get("synced_lyrics")), default=None)
+    if exact:
+        return max(exact, key=lambda item: bool(item.get("synced_lyrics")), default=None)
+    fuzzy = [
+        item for item in results
+        if re.search(rf"\b{re.escape(artist_cf)}\b", (item.get("artist_name") or "").casefold())
+        and re.search(rf"\b{re.escape(title_cf)}\b", (item.get("track_name") or "").casefold())
+    ]
+    return max(fuzzy, key=lambda item: bool(item.get("synced_lyrics")), default=None)
 
 
 def search_candidates(fetcher, query):

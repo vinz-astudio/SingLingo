@@ -109,23 +109,35 @@ class MediaFetcher:
                 "noplaylist": True,
                 "extract_flat": "in_playlist",
             }
-            best_url = None
+            candidate_urls = []
             with yt_dlp.YoutubeDL(search_opts) as s_ydl:
                 info = s_ydl.extract_info(f"ytsearch6:{search_query} official audio", download=False)
                 entries = (info or {}).get("entries") or []
                 if entries:
-                    best = max(entries, key=lambda e: self._score_audio_candidate(e, target_duration))
-                    best_url = best.get("url") or best.get("webpage_url")
-                    if best_url and len(best_url) == 11 and "/" not in best_url:
-                        best_url = f"https://www.youtube.com/watch?v={best_url}"
+                    ranked = sorted(
+                        entries,
+                        key=lambda e: self._score_audio_candidate(e, target_duration),
+                        reverse=True,
+                    )
+                    for cand in ranked[:3]:
+                        u = cand.get("url") or cand.get("webpage_url")
+                        if u and len(u) == 11 and "/" not in u:
+                            u = f"https://www.youtube.com/watch?v={u}"
+                        if u and u not in candidate_urls:
+                            candidate_urls.append(u)
 
-            target = best_url or f"ytsearch1:{search_query} official audio"
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                print(f"Downloading audio with yt-dlp target: {target}")
-                ydl.download([target])
+            if not candidate_urls:
+                candidate_urls = [f"ytsearch1:{search_query} official audio"]
 
-            if os.path.exists(target_mp3):
-                return f"/media/{song_id}.mp3"
+            for target in candidate_urls:
+                try:
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        print(f"Downloading audio with yt-dlp target: {target}")
+                        ydl.download([target])
+                    if os.path.exists(target_mp3):
+                        return f"/media/{song_id}.mp3"
+                except Exception as cand_err:
+                    print(f"Candidate {target} failed: {cand_err}")
         except Exception as e:
             print(f"yt-dlp download failed: {e}")
             # Try fallback search without 'official audio'
