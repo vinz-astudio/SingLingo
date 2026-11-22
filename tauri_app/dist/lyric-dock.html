@@ -81,11 +81,13 @@
     </button>
     <button id="dockLoop" class="icon" type="button" title="播放模式：列表循环（点击切换）"></button>
     <button id="dockSpeed" class="font-pure-btn" type="button" title="切换播放倍速 (0.75x / 0.85x / 1.0x / 1.25x)">1.0x</button>
-    <button id="dockVolBtn" class="icon" type="button" title="音量调节">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
-    </button>
-    <div id="dockVolBox" class="vol-box" hidden>
-      <input id="dockVol" type="range" min="0" max="100" value="45" title="拖拽调节音量" />
+    <div id="dockVolWrap" class="vol-wrap">
+      <button id="dockVolBtn" class="icon" type="button" title="点击静音 / 取消静音（悬停调音量）">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+      </button>
+      <div id="dockVolBox" class="vol-box" hidden>
+        <input id="dockVol" type="range" min="0" max="100" value="45" title="拖拽调节音量" />
+      </div>
     </div>
     <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="停靠顶部 / 底部" disabled></button>
     <button id="dockExpand" class="icon" type="button" title="切换回浮窗模式">

@@ -229,12 +229,17 @@ body.bar-dragging, body.bar-dragging * {
   gap: 5px;
   flex: none;
 }
+.vol-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .vol-box[hidden] { display: none; }
 
 .vol-box {
   display: inline-flex;
   align-items: center;
-  background: rgba(30, 41, 59, 0.85);
+  background: rgba(30, 41, 59, 0.92);
   border: 1px solid rgba(165, 180, 252, 0.35);
   border-radius: 999px;
   padding: 2px 8px;

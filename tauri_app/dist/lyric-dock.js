@@ -430,7 +430,10 @@ async function refresh() {
       speedBtn.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
       speedBtn.classList.toggle("active", Math.abs(sp - 1.0) > 0.02);
     }
-    if (!volSlider.matches(":active")) volSlider.value = state.volume ?? 45;
+    if (!volSlider.matches(":active")) {
+      volSlider.value = state.volume ?? 45;
+      renderVolBtnState(state.volume ?? 45);
+    }
     if (dockSongTitle) {
       const titleText = state.song_title || "SingLingo";
       if (dockSongTitle.textContent !== titleText) {
@@ -534,22 +537,52 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "MediaTrackNext") { e.preventDefault(); act("next_song"); }
 });
 
+const SVG_VOL_ON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
+const SVG_VOL_MUTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>';
+const volWrap = document.getElementById("dockVolWrap");
+let lastNonZeroVol = 45;
+let volHideTimer = null;
+
+function renderVolBtnState(vol) {
+  const v = Number(vol ?? 45);
+  if (v > 0) lastNonZeroVol = v;
+  const muted = v === 0;
+  volBtn.innerHTML = muted ? SVG_VOL_MUTE : SVG_VOL_ON;
+  volBtn.classList.toggle("active", muted);
+  volBtn.title = muted ? "已静音（点击恢复，悬停调音量）" : "点击静音（悬停调音量）";
+}
+
+if (volWrap) {
+  volWrap.addEventListener("mouseenter", () => {
+    clearTimeout(volHideTimer);
+    volBox.hidden = false;
+  });
+  volWrap.addEventListener("mouseleave", () => {
+    clearTimeout(volHideTimer);
+    volHideTimer = setTimeout(() => {
+      if (!volSlider.matches(":active")) volBox.hidden = true;
+    }, 240);
+  });
+}
+
 volBtn.addEventListener("click", (e) => {
   e.stopPropagation();
-  volBox.hidden = !volBox.hidden;
-  volBtn.classList.toggle("active", !volBox.hidden);
+  const cur = Number(volSlider.value || 0);
+  const next = cur > 0 ? 0 : (lastNonZeroVol > 0 ? lastNonZeroVol : 45);
+  volSlider.value = next;
+  renderVolBtnState(next);
+  invoke("set_volume", { vol: next });
 });
 volBox.addEventListener("click", (e) => e.stopPropagation());
 window.addEventListener("click", () => {
-  if (!volBox.hidden) {
-    volBox.hidden = true;
-    volBtn.classList.remove("active");
-  }
+  if (!volBox.hidden) volBox.hidden = true;
   invoke("hide_dock_tip").catch(() => {});
 });
 
 volSlider.addEventListener("input", () => {
-  invoke("set_volume", { vol: Number(volSlider.value) });
+  const next = Number(volSlider.value);
+  renderVolBtnState(next);
+  invoke("set_volume", { vol: next });
 });
 
 if (dockSyncEarly) dockSyncEarly.addEventListener("click", () => act("shift_lyric_offset", { stepMs: -500 }));
