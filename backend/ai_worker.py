@@ -244,7 +244,8 @@ def generate_compact(prompt, max_new_tokens):
         command = [
             str(MODEL_DIR / "llama-cli.exe"), "--model", str(compact_weights(MODEL_DIR)),
             "--file", str(path), "--n-predict", str(max_new_tokens),
-            "--ctx-size", "4096", "--threads", "6", "--temp", "0", "--offline",
+            "--ctx-size", "4096", "--threads", "6", "--temp", "0.6", "--top-p", "0.9",
+            "--repeat-penalty", "1.08", "--offline",
             "--no-conversation", "--no-display-prompt", "--no-warmup", "--simple-io",
         ]
         options = dict(capture_output=True, encoding="utf-8", errors="replace", check=True,
@@ -295,22 +296,32 @@ def handle_hover(req: dict) -> dict:
     return {"ok": bool(reply), "context": reply}
 
 
+def looks_like_app_action(query: str, candidates: list, last_turn_unverified: bool = False) -> bool:
+    if candidates or last_turn_unverified:
+        return True
+    low = query.casefold()
+    action_hints = (
+        "搜", "找歌", "找一首", "哪首歌", "推荐", "入库", "加入曲库", "加歌", "曲库",
+        "听过多少", "查过多少", "学习记录", "学习进度", "能做什么", "支持什么", "小考", "歌单",
+        "怎么样了", "生效", "find song", "recommend", "library", "add song", "playlist", "progress",
+    )
+    return any(h in low for h in action_hints)
+
+
 def handle_chat(req: dict, *, allow_tools=None) -> dict:
     if allow_tools is None:
         allow_tools = req.get("tool_protocol") == 1 and MODEL_DIR.resolve() != LEGACY_MODEL.resolve()
     learning_system = (
-        "你是 Singo 英语学习助手。用用户的语言回答，中文问题用简体中文。"
-        "直接作答，2–5 句。不要复述资料。理解追问指向的事物。语法题指出错误、解释理由，给新例句。"
-        "讲歌词时先译句意，再解释关键表达、语气或比喻。以用户给的歌词优先。"
-        "没有可用歌词时，请用户贴出原句。不要补写歌词。没有搜索结果时，不要猜歌名或歌手。"
-        "有本地语法资料时，以其中的规则为准，并用它解释具体问题。不要重复学习水平标签。"
-        "CEFR 衡量语言能力。A1/A2 是基础，B1 是中级，B2 是中高级，C1/C2 是高级。"
-        "问级别定义时说 CEFR 和实际语言能力。歌曲标记的等级是练习建议。"
-        "这里只解释英语。曲库操作、权限和结果由应用核实，你不要代替应用说明。"
+        "你是 Singo 英语学习助手，耐心、自然、像真人英语老师一样用用户的语言回答（中文问题用简体中文）。"
+        "回答要清晰完整，不要敷衍或强行压缩字数。讲语法题时指出错误、说明原因并给出自然例句；"
+        "讲歌词时先给出地道中文句意，再点出关键表达、语气或修辞。"
+        "如果用户问歌词但当前没有提供具体歌词，请提示用户贴出原句，不要自己编造歌词。"
+        "如果提供了本地词典或语法参考资料，请结合它们准确作答，但用自然语言表达，不要机械复述标签。"
+        "CEFR 衡量语言能力（A1/A2 基础，B1 中级，B2 中高级，C1/C2 高级）。"
     )
     history = []
     last_turn_unverified = False
-    recent = (req.get("history") or [])[-4:]
+    recent = (req.get("history") or [])[-8:]
     for turn in recent:
         question = turn.get("question", "").strip()
         answer = turn.get("answer", "").split("\n\nAI 生成", 1)[0].strip()
@@ -319,12 +330,12 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
             if last_turn_unverified:
                 answer = "这轮对话没有核实曲库状态。"
             history.extend([
-                {"role": "user", "content": question[:220]},
-                {"role": "assistant", "content": answer[:320]},
+                {"role": "user", "content": question[:600]},
+                {"role": "assistant", "content": answer[:1000]},
             ])
-    query = (req.get("query") or "")[:800]
+    query = (req.get("query") or "")[:1200]
     candidates = req.get("candidates") or []
-    if allow_tools:
+    if allow_tools and looks_like_app_action(query, candidates, last_turn_unverified):
         action_result = handle_action_prompt(query, candidates, history, last_turn_unverified)
         if action_result is not None:
             action_result.setdefault("tools_enabled", True)
@@ -336,12 +347,12 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
         learning_system += prof
     context = [
         f"{heading}：{req[key][:limit]}" for key, heading, limit in (
-            ("grammar_reference", "本地语法资料", 440), ("song", "歌曲", 120),
-            ("line", "当前歌词", 400), ("reference", "本地词句参考", 360),
+            ("grammar_reference", "本地语法资料", 600), ("song", "歌曲", 120),
+            ("line", "当前歌词", 400), ("reference", "本地词句参考", 480),
         ) if req.get(key)
     ]
     prompt = "\n".join(["<参考资料>", *context, "</参考资料>", f"问题：{query}"]) if context else query
-    reply = generate_reply(learning_system, prompt, max_new_tokens=160, history=history)
+    reply = generate_reply(learning_system, prompt, max_new_tokens=768, history=history)
     result = parse_chat_output(reply, False)
     if result["ok"]:
         result["tools_enabled"] = allow_tools

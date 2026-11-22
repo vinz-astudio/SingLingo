@@ -2525,7 +2525,7 @@ fn bot_command_sync(
     });
     let response = worker.call_json(&req);
     if response.as_ref().is_none_or(|value| value["ok"] != true) {
-        worker.failed = true;
+        worker.stop();
     }
     drop(worker);
     if let Some(resp) = response {
