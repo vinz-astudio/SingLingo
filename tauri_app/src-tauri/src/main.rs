@@ -503,6 +503,65 @@ fn set_lyric_dock(app: tauri::AppHandle, edge: Option<lyric_dock::Edge>) -> Resu
     Ok(())
 }
 
+fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let (base_dir, song_id, lines, ai_mode) = {
+            let state = app.state::<Mutex<AppState>>();
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(song) = st.songs.get(song_idx) else {
+                return;
+            };
+            (
+                st.base_dir.clone(),
+                song.id.clone(),
+                song.analysis.lines.clone(),
+                st.settings.ai_mode.clone(),
+            )
+        };
+        if ai_mode == "off" || lines.is_empty() {
+            return;
+        }
+        for idx in 0..lines.len() {
+            {
+                let state = app.state::<Mutex<AppState>>();
+                let st = state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.current_idx != Some(song_idx) || st.settings.ai_mode == "off" {
+                    return;
+                }
+            }
+            let curr = lines[idx].raw_text.trim();
+            if curr.is_empty() {
+                continue;
+            }
+            let cache_key = format!("sent|{}|{}", song_id, idx);
+            if read_ai_cache(&base_dir, &cache_key).is_some() {
+                continue;
+            }
+            let prev = idx.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.raw_text.as_str()).unwrap_or("");
+            let next = lines.get(idx + 1).map(|l| l.raw_text.as_str()).unwrap_or("");
+            let req = serde_json::json!({
+                "cmd": "sentence",
+                "prev": prev,
+                "curr": curr,
+                "next": next,
+            });
+            let reply_opt = {
+                let ai = app.state::<Mutex<AiWorkerState>>();
+                let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+                aist.call_json(&req)
+                    .and_then(|r| r.get("reply").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
+            };
+            if let Some(reply) = reply_opt {
+                if !reply.is_empty() {
+                    write_ai_cache(&base_dir, cache_key, reply);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    });
+}
+
 #[tauri::command]
 fn load_song(
     app: tauri::AppHandle,
@@ -510,9 +569,11 @@ fn load_song(
     idx: usize,
     auto_play: bool,
 ) -> PlaybackState {
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     st.load_song_inner(idx, auto_play);
     let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    spawn_song_precache(app.clone(), idx);
     let _ = app.emit("state-changed", snap.clone());
     snap
 }

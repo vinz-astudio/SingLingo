@@ -149,10 +149,12 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
 .time-txt { font-size: 10px; color: #94a3b8; font-variant-numeric: tabular-nums; }
 .dock-scrub {
   flex: 1;
-  height: 4px;
+  height: 12px;
   accent-color: #818cf8;
   cursor: pointer;
 }
+.lyrics { cursor: grab; }
+.lyrics:active { cursor: grabbing; }
 
 .ctrl-group {
   display: flex;

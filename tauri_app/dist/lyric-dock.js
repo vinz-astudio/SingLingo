@@ -334,6 +334,55 @@ dockScrub.addEventListener("change", () => {
   act("seek_ms", { ms: Math.round((Number(dockScrub.value) / 1000) * len) });
 });
 
+// Mousewheel on Bar lyrics: scroll up/left -> prev line, down/right -> next line
+let lastWheelAt = 0;
+viewport.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const now = Date.now();
+  if (now - lastWheelAt < 180) return;
+  lastWheelAt = now;
+  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+  if (delta > 0) act("next_line");
+  else if (delta < 0) act("prev_line");
+}, { passive: false });
+
+// Horizontal drag on Bar lyrics area to scrub song progress
+let barDragStartX = null;
+let barDragStartMs = 0;
+let barDragging = false;
+viewport.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  barDragStartX = e.clientX;
+  barDragStartMs = currentState?.pos_ms || 0;
+  barDragging = false;
+});
+window.addEventListener("mousemove", (e) => {
+  if (barDragStartX === null) return;
+  const dx = e.clientX - barDragStartX;
+  if (!barDragging && Math.abs(dx) > 8) {
+    barDragging = true;
+    scrubbing = true;
+  }
+  if (barDragging && currentState?.len_ms) {
+    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
+    const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
+    dockCurTime.textContent = fmtSec(targetMs);
+    dockScrub.value = Math.round((targetMs / currentState.len_ms) * 1000);
+  }
+});
+window.addEventListener("mouseup", (e) => {
+  if (barDragStartX === null) return;
+  if (barDragging && currentState?.len_ms) {
+    const dx = e.clientX - barDragStartX;
+    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
+    const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
+    scrubbing = false;
+    act("seek_ms", { ms: targetMs });
+  }
+  barDragStartX = null;
+  barDragging = false;
+});
+
 edgeControl.addEventListener("click", () => act("set_lyric_dock", { edge: edge === "bottom" ? "top" : "bottom" }));
 expand.addEventListener("click", () => act("set_lyric_dock", { edge: null }));
 
