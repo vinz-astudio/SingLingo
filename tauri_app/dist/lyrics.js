@@ -326,22 +326,38 @@ if (btnRetranslateAll) {
   });
 }
 
-function appendMsg(text, isUser, queries = []) {
+function appendMsg(text, isUser, queries = [], actions = []) {
   const message = document.createElement("div");
   message.className = `msg ${isUser ? "user" : "bot"}`;
   const body = document.createElement("div");
   body.className = "msg-body";
   body.textContent = text;
   message.appendChild(body);
-  addReplyActions(message, queries);
+  addReplyActions(message, queries, undefined, actions);
   chatMsgs.appendChild(message);
   chatMsgs.scrollTop = chatMsgs.scrollHeight;
   return { message, body };
 }
 
-function addReplyActions(message, queries, importId) {
+function addReplyActions(message, queries, importId, actions) {
   const wrap = document.createElement("div");
   wrap.className = "chip-row reply-actions";
+  for (const act of Array.isArray(actions) ? actions : []) {
+    if (!act || !act.label || !act.cmd) continue;
+    const button = document.createElement("button");
+    button.className = "chip";
+    button.textContent = act.label;
+    button.addEventListener("click", () => {
+      if (act.cmd === "__open_settings__") {
+        setTab("settings");
+      } else if (act.cmd === "__explain_line__") {
+        explainHighlightedLyric();
+      } else {
+        sendBotCmd(act.cmd, "conversation");
+      }
+    });
+    wrap.appendChild(button);
+  }
   for (const query of Array.isArray(queries) ? queries : []) {
     if (typeof query !== "string" || !query.trim()) continue;
     const button = document.createElement("button");
@@ -466,9 +482,9 @@ async function sendBotCmd(cmd, kind, importId, lyricTarget) {
       res = await invoke("bot_command", { cmd: kind === "lookup" ? `查词 ${text}` : text, history });
     }
     body.textContent = res.reply;
-    addReplyActions(message, res.suggested_queries, res.pending_import_id);
+    addReplyActions(message, res.suggested_queries, res.pending_import_id, res.suggested_actions);
     chatMsgs.scrollTop = chatMsgs.scrollHeight;
-    chatHistory = [...chatHistory, { question: text, answer: res.reply, queries: res.suggested_queries }].slice(-40);
+    chatHistory = [...chatHistory, { question: text, answer: res.reply, queries: res.suggested_queries, actions: res.suggested_actions }].slice(-40);
     try {
       localStorage.setItem(chatStorageKey, JSON.stringify(chatHistory));
     } catch {

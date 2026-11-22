@@ -184,12 +184,20 @@ struct PlaybackState {
 }
 
 #[derive(Clone, Serialize)]
+struct SuggestedAction {
+    label: String,
+    cmd: String,
+}
+
+#[derive(Clone, Serialize)]
 struct BotReply {
     reply: String,
     action_song_idx: Option<usize>,
     songs_updated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     suggested_queries: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    suggested_actions: Vec<SuggestedAction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_import_id: Option<u64>,
 }
@@ -201,12 +209,24 @@ impl BotReply {
             action_song_idx: None,
             songs_updated: false,
             suggested_queries: Vec::new(),
+            suggested_actions: Vec::new(),
             pending_import_id: None,
         }
     }
 
     fn with_queries(reply: impl Into<String>, suggested_queries: Vec<String>) -> Self {
         Self { suggested_queries, ..Self::text(reply) }
+    }
+
+    fn with_actions(reply: impl Into<String>, actions: Vec<(&str, &str)>) -> Self {
+        let suggested_actions = actions
+            .into_iter()
+            .map(|(label, cmd)| SuggestedAction {
+                label: label.to_string(),
+                cmd: cmd.to_string(),
+            })
+            .collect();
+        Self { suggested_actions, ..Self::text(reply) }
     }
 }
 
@@ -2003,6 +2023,7 @@ fn run_ingest_helper(
         action_song_idx: play.then_some(index),
         songs_updated: true,
         suggested_queries: Vec::new(),
+        suggested_actions: Vec::new(),
         pending_import_id: None,
     }
 }
@@ -2018,6 +2039,140 @@ async fn import_song_candidate(app: tauri::AppHandle, query: String) -> BotReply
         state.lock().unwrap_or_else(|e| e.into_inner()).pending_chat_import.clear();
         run_ingest_helper(&app, &state, query, true)
     }).await.unwrap_or_else(|_| BotReply::text("入库未完成，请重试。"))
+}
+
+fn normalize_user_intent(raw: &str) -> String {
+    let mut s = raw.trim().trim_end_matches(['。', '！', '？', '?', '!', '~', '～']).trim().to_string();
+    for prefix in ["请问", "请", "帮我", "麻烦你", "麻烦", "能不能", "可以", "给我", "把"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        }
+    }
+    s
+}
+
+fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trimmed: &str) -> Option<BotReply> {
+    let norm = normalize_user_intent(trimmed);
+    let low = norm.to_lowercase();
+
+    // 1. Playback & control intents (flexible synonym matching -> real Rust execution)
+    if matches!(norm.as_str(), "暂停" | "停一下" | "先停下" | "别放了" | "暂停播放") || low == "pause" {
+        st.audio.pause();
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            "⏸️ 已暂停播放。",
+            vec![("继续播放", "继续播放"), ("讲解当前句", "__explain_line__"), ("下一首", "下一首")],
+        ));
+    }
+    if matches!(norm.as_str(), "播放" | "继续" | "继续播放" | "接着放" | "放歌" | "恢复播放") || low == "play" {
+        st.audio.resume();
+        st.record_current_play();
+        let title = st.current_song().map(|s| s.title.clone()).unwrap_or_else(|| "当前歌曲".into());
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("▶️ 已继续播放《{}》。", title),
+            vec![("暂停", "暂停"), ("讲解当前句", "__explain_line__"), ("下一首", "下一首")],
+        ));
+    }
+    if matches!(norm.as_str(), "下一首" | "切歌" | "换一首" | "下一曲" | "放下一首") || low == "next" {
+        st.next_song_inner();
+        let title = st.current_song().map(|s| s.title.clone()).unwrap_or_else(|| "未知歌曲".into());
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("⏭️ 已切到下一首：《{}》。", title),
+            vec![("上一首", "上一首"), ("讲解当前句", "__explain_line__"), ("单句循环", "单句循环")],
+        ));
+    }
+    if matches!(norm.as_str(), "上一首" | "前一首" | "上一曲" | "回上一首") || low == "prev" {
+        st.prev_song_inner();
+        let title = st.current_song().map(|s| s.title.clone()).unwrap_or_else(|| "未知歌曲".into());
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("⏮️ 已回到上一首：《{}》。", title),
+            vec![("下一首", "下一首"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+    if norm.contains("调慢") || norm.contains("慢一点") || norm.contains("放慢") || norm.contains("太快了") {
+        let next_spd = if st.audio.speed > 0.9 { 0.85 } else { 0.75 };
+        st.audio.set_speed(next_spd);
+        st.settings.playback_speed = next_spd;
+        st.settings.save(&st.media_dir);
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("🐢 播放速度已调慢到 {:.2}x，方便跟听。", next_spd),
+            vec![("恢复 1.0x", "恢复原速"), ("讲解当前句", "__explain_line__"), ("单句循环", "单句循环")],
+        ));
+    }
+    if norm.contains("恢复原速") || norm.contains("正常速度") || norm.contains("原速") {
+        st.audio.set_speed(1.0);
+        st.settings.playback_speed = 1.0;
+        st.settings.save(&st.media_dir);
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            "⚡ 播放速度已恢复为 1.0x。",
+            vec![("调慢一点", "调慢一点"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+    if norm.contains("调快") || norm.contains("快一点") {
+        let next_spd = if st.audio.speed < 0.95 { 1.0 } else { 1.25 };
+        st.audio.set_speed(next_spd);
+        st.settings.playback_speed = next_spd;
+        st.settings.save(&st.media_dir);
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("⚡ 播放速度已调整为 {:.2}x。", next_spd),
+            vec![("恢复 1.0x", "恢复原速"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+    if matches!(norm.as_str(), "静音" | "关掉声音" | "闭嘴" | "声音关掉") {
+        st.audio.set_volume(0);
+        st.settings.volume = 0;
+        st.settings.save(&st.media_dir);
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            "🔇 已静音。",
+            vec![("恢复音量", "取消静音"), ("暂停播放", "暂停")],
+        ));
+    }
+    if matches!(norm.as_str(), "取消静音" | "打开声音" | "恢复音量" | "开启声音") {
+        let vol = if st.audio.volume == 0 { 45 } else { st.audio.volume };
+        st.audio.set_volume(vol);
+        st.settings.volume = vol;
+        st.settings.save(&st.media_dir);
+        let snap = st.snapshot(is_lyrics_visible(app));
+        let _ = app.emit("state-changed", snap);
+        return Some(BotReply::with_actions(
+            format!("🔊 已恢复音量至 {}%。", vol),
+            vec![("静音", "静音"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+
+    // 2. Honest out-of-scope boundary + rich clickable alternatives
+    let out_of_scope = [
+        "写代码", "写个程序", "python", "javascript", "天气", "新闻", "股票",
+        "算命", "画画", "做表格", "excel", "剪辑", "下载视频", "电影", "机票", "写论文",
+    ];
+    if out_of_scope.iter().any(|k| low.contains(k)) {
+        return Some(BotReply::with_actions(
+            "这个我做不到：Singo 目前专注于英语歌曲播放、歌词逐句精讲、查词记忆和曲库管理，不支持编程、实时天气/新闻或通用百科任务。\n你可以直接点下面我拿手的操作，或在设置里接入云端大模型：",
+            vec![
+                ("讲解当前句歌词", "__explain_line__"),
+                ("推荐适合我的英文歌", "推荐"),
+                ("查看我的生词本", "我的生词"),
+                ("调慢到跟听语速", "调慢一点"),
+                ("去设置接入 API 大模型", "__open_settings__"),
+            ],
+        ));
+    }
+    None
 }
 
 #[tauri::command]
@@ -2306,7 +2461,16 @@ fn bot_command_sync(
     state.lock().unwrap_or_else(|e| e.into_inner()).pending_chat_import.clear();
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
-        return BotReply::text("请输入指令，例如：推荐 / 讲这句 / 常查词 / 搜 Adele");
+        return BotReply::with_actions(
+            "你可以直接点下面的常用功能，或输入歌名/英语问题：",
+            vec![
+                ("讲解当前句", "__explain_line__"),
+                ("推荐一首歌", "推荐"),
+                ("查看生词记录", "我的生词"),
+                ("调慢语速", "调慢一点"),
+                ("打开设置 / API", "__open_settings__"),
+            ],
+        );
     }
 
     if trimmed.chars().count() > 800 {
@@ -2320,6 +2484,9 @@ fn bot_command_sync(
     }
 
     let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(script_reply) = handle_flexible_script_intent(&app, &mut st, trimmed) {
+        return script_reply;
+    }
     if matches!(trimmed.trim_end_matches(['？', '?', '。']), "我的学习档案" | "我的学习水平" | "我的英语水平" | "学习档案" | "查看学习档案" | "水平建议") {
         let settings = &st.settings;
         let level = if settings.study_level.is_empty() { "未设置" } else { &settings.study_level };
@@ -2415,6 +2582,7 @@ fn bot_command_sync(
                     action_song_idx: Some(idx),
                     songs_updated: false,
                     suggested_queries: Vec::new(),
+                    suggested_actions: Vec::new(),
                     pending_import_id: None,
                 };
             }
@@ -2432,6 +2600,7 @@ fn bot_command_sync(
                 action_song_idx: Some(next),
                 songs_updated: false,
                 suggested_queries: Vec::new(),
+                suggested_actions: Vec::new(),
                 pending_import_id: None,
             };
         }
