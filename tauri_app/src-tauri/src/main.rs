@@ -512,7 +512,7 @@ fn ai_mode_label(ai_mode: &str) -> &'static str {
 }
 
 fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
-    let (base_dir, song_id, lines, ai_mode) = {
+    let (base_dir, song_id, lines, ai_mode, profile) = {
         let state = app.state::<Mutex<AppState>>();
         let st = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(song) = st.songs.get(song_idx) else {
@@ -523,6 +523,7 @@ fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
             song.id.clone(),
             song.analysis.lines.clone(),
             st.settings.ai_mode.clone(),
+            st.settings.user_profile.clone(),
         )
     };
     if ai_mode == "off" || lines.is_empty() {
@@ -553,6 +554,7 @@ fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
             "prev": prev,
             "curr": curr,
             "next": next,
+            "profile": profile,
         });
         let reply_opt = {
             let ai = app.state::<Mutex<AiWorkerState>>();
@@ -851,7 +853,7 @@ async fn singo_capability(app: tauri::AppHandle, retry: bool) -> String {
 #[tauri::command]
 async fn explain_current_lyric(app: tauri::AppHandle, song_id: String, line_idx: usize, ai_mode: Option<String>) -> BotReply {
     tauri::async_runtime::spawn_blocking(move || {
-        let (mode, level, line, notes) = {
+        let (mode, level, profile, line, notes) = {
             let state = app.state::<Mutex<AppState>>();
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             st.pending_chat_import.clear();
@@ -861,8 +863,9 @@ async fn explain_current_lyric(app: tauri::AppHandle, song_id: String, line_idx:
                 return BotReply::text("这句歌词目前无法读取。请重新选择歌曲。");
             };
             let level = st.settings.study_level.clone();
+            let profile = st.settings.user_profile.clone();
             let notes = explain_line_fast(line, &song.grammar_focus, &level, song.analysis.vocabulary.level);
-            (st.settings.ai_mode.clone(), level, line.raw_text.clone(), notes)
+            (st.settings.ai_mode.clone(), level, profile, line.raw_text.clone(), notes)
         };
         let original = format!("原句：{line}");
         let local = format!("{original}\n\n本地笔记\n{notes}");
@@ -879,7 +882,7 @@ async fn explain_current_lyric(app: tauri::AppHandle, song_id: String, line_idx:
         if !matches!(worker.capability(&mode), "guided" | "conversation") {
             return BotReply::text(format!("{local}\n\n当前 AI 不可用，未生成整句翻译。"));
         }
-        let req = serde_json::json!({ "cmd": "explain", "line": line, "level": level });
+        let req = serde_json::json!({ "cmd": "explain", "line": line, "level": level, "profile": profile });
         let response = worker.call_json(&req);
         if let Some(reply) = response.as_ref().filter(|r| r["ok"] == true)
             .and_then(|r| r["reply"].as_str()).filter(|s| !s.trim().is_empty()) {
@@ -919,6 +922,7 @@ fn save_settings(
     study_level: Option<String>,
     study_style: Option<String>,
     study_ielts: Option<String>,
+    user_profile: Option<String>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -938,6 +942,9 @@ fn save_settings(
     }
     if let Some(style) = study_style.filter(|style| matches!(style.as_str(), "" | "pop" | "folk" | "rock" | "chill")) {
         st.settings.study_style = style;
+    }
+    if let Some(profile) = user_profile {
+        st.settings.user_profile = profile.trim().chars().take(800).collect();
     }
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
@@ -1393,7 +1400,7 @@ async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<AppState>>();
         let ai = app.state::<Mutex<AiWorkerState>>();
-        let (base_dir, song_id, idx, prev_l, curr_l, next_l, fast_fallback, ai_mode) = {
+        let (base_dir, song_id, idx, prev_l, curr_l, next_l, fast_fallback, ai_mode, profile) = {
             let st = state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(song) = st.current_song() else {
                 return "当前没有可讲解的歌词。".to_string();
@@ -1416,6 +1423,7 @@ async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize
                 next,
                 fast,
                 st.settings.ai_mode.clone(),
+                st.settings.user_profile.clone(),
             )
         };
         if curr_l.is_empty() {
@@ -1431,6 +1439,7 @@ async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize
                 "prev": prev_l,
                 "curr": curr_l,
                 "next": next_l,
+                "profile": profile,
             });
             let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(resp) = aist.call_json(&req) {
@@ -2062,6 +2071,7 @@ fn bot_command_sync(
     let candidates = recent_track_candidates(history);
     let ai_mode = st.settings.ai_mode.clone();
     let level = st.settings.study_level.clone();
+    let profile = st.settings.user_profile.clone();
     if trimmed == "讲这句" {
         if let Some(reference) = &lyric_hint {
             return BotReply::text(reference.clone());
@@ -2088,6 +2098,7 @@ fn bot_command_sync(
         "reference": reference,
         "grammar_reference": grammar_hint,
         "level": level,
+        "profile": profile,
         "history": history,
         "candidates": candidates,
     });

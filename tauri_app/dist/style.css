@@ -997,5 +997,38 @@ html, body {
 .lib-btn.primary { border-color: rgba(168, 85, 247, 0.55); color: #e9d5ff; }
 .lib-btn.danger { border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
 
+.set-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.profile-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 62px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f1f5f9;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.profile-textarea:focus {
+  outline: none;
+  border-color: rgba(167, 139, 250, 0.75);
+}
+.set-profile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 999px; }

@@ -94,6 +94,13 @@ def study_level_instruction(level):
     return ""
 
 
+def user_profile_instruction(req):
+    prof = str(req.get("profile") or "").strip()[:800]
+    if not prof:
+        return ""
+    return f"\n用户个人资料与记忆（请据此认识用户并贴合其背景与偏好）：{prof}"
+
+
 def explain_api(line, prompt):
     config = api_config()
     if not config:
@@ -116,7 +123,7 @@ def explain_guided(req):
     line = str(req.get("line") or "").strip()[:400]
     if not line or capability() == "none":
         return {"ok": False}
-    prompt = LYRIC_EXPLANATION_PROMPT + study_level_instruction(req.get("level"))
+    prompt = LYRIC_EXPLANATION_PROMPT + study_level_instruction(req.get("level")) + user_profile_instruction(req)
     if PROVIDER == "api":
         reply = explain_api(line, prompt)
     else:
@@ -325,6 +332,8 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
 
     if instruction := study_level_instruction(req.get("level")):
         learning_system += "\n" + instruction
+    if prof := user_profile_instruction(req):
+        learning_system += prof
     context = [
         f"{heading}：{req[key][:limit]}" for key, heading, limit in (
             ("grammar_reference", "本地语法资料", 440), ("song", "歌曲", 120),
@@ -465,7 +474,7 @@ def handle_sentence(req: dict) -> dict:
     prev_l = req.get("prev", "")
     curr_l = req.get("curr", "")
     next_l = req.get("next", "")
-    sys_p = "你是英语歌词助教 Singo。请结合上下文歌词，用简练中文给出当前句的准确翻译，并用1句话点明它在前后句语境中的含义或语气。"
+    sys_p = "你是英语歌词助教 Singo。请结合上下文歌词，用简练中文给出当前句的准确翻译，并用1句话点明它在前后句语境中的含义或语气。" + user_profile_instruction(req)
     usr_p = f"上句：{prev_l or '(无)'}\n当前句：{curr_l}\n下句：{next_l or '(无)'}\n请给出整句翻译与上下文理解："
     reply = generate_reply(sys_p, usr_p, max_new_tokens=130)
     return {"ok": bool(reply), "reply": reply}

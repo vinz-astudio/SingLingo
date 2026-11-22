@@ -132,7 +132,15 @@
         </div>
         <input id="setQuizEnabled" type="checkbox" checked />
       </label>
-      <button id="clearChat" class="chip" type="button">清空对话记录</button>
+      <div class="set-section-title">👤 用户 Profile（AI 认识与记忆）</div>
+      <div class="set-profile-card">
+        <div class="set-card-desc">AI（Singo）会在对话、讲解歌词与推荐时读取此 Profile，用来认识你并记住你的背景、目标与偏好。</div>
+        <textarea id="userProfileInput" class="profile-textarea" rows="3" maxlength="800" placeholder="例如：我是软件工程师，正在准备雅思 7.0，喜欢摇滚和民谣，希望重点讲解地道连读、俚语和实用搭配。"></textarea>
+        <div class="set-profile-foot">
+          <span id="profileSaveHint" class="lib-hint"></span>
+          <button id="saveProfileBtn" class="chip" type="button">保存 Profile</button>
+        </div>
+      </div>
     </div>
 
     <!-- Proactive Vocabulary Mini-Quiz Card -->
@@ -197,6 +205,7 @@
         <button class="chip" data-cmd="常查词">📖 常查词</button>
         <button class="chip" data-cmd="学习进度">学习进度</button>
         <button class="chip" data-cmd="随机">随机</button>
+        <button id="clearChat" class="chip" type="button" title="清除当前对话历史">🗑 清空对话</button>
       </div>
       <div id="chatMsgs" class="chat-msgs">
       </div>

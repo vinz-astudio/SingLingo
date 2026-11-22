@@ -406,6 +406,9 @@ const setQuizEnabled = document.getElementById("setQuizEnabled");
 const studyLevel = document.getElementById("studyLevel");
 const studyIelts = document.getElementById("studyIelts");
 const studyStyle = document.getElementById("studyStyle");
+const userProfileInput = document.getElementById("userProfileInput");
+const saveProfileBtn = document.getElementById("saveProfileBtn");
+const profileSaveHint = document.getElementById("profileSaveHint");
 const quizBox = document.getElementById("quizBox");
 const quizWord = document.getElementById("quizWord");
 const quizMeta = document.getElementById("quizMeta");
@@ -459,6 +462,7 @@ async function loadSettingsIntoUi() {
   studyLevel.value = s.study_level || "";
   studyIelts.value = s.study_ielts || "";
   studyStyle.value = s.study_style || "";
+  if (userProfileInput) userProfileInput.value = s.user_profile || "";
   document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
@@ -511,6 +515,7 @@ async function persistSettings() {
       studyLevel: studyLevel.value,
       studyStyle: studyStyle.value,
       studyIelts: studyIelts.validity.valid ? studyIelts.value : undefined,
+      userProfile: userProfileInput ? userProfileInput.value : undefined,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
@@ -614,6 +619,18 @@ studyIelts.addEventListener("change", () => {
   if (studyIelts.reportValidity()) return persistSettings();
 });
 studyStyle.addEventListener("change", persistSettings);
+if (userProfileInput) {
+  userProfileInput.addEventListener("change", async () => {
+    await persistSettings();
+    if (profileSaveHint) profileSaveHint.textContent = "✅ 已保存至 AI 记忆";
+  });
+}
+if (saveProfileBtn) {
+  saveProfileBtn.addEventListener("click", async () => {
+    await persistSettings();
+    if (profileSaveHint) profileSaveHint.textContent = "✅ 已保存至 AI 记忆";
+  });
+}
 
 function showQuiz(q) {
   if (!q || quizVisible) return;
