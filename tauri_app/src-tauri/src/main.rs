@@ -585,8 +585,8 @@ fn set_lyric_dock(app: tauri::AppHandle, edge: Option<lyric_dock::Edge>) -> Resu
 
 fn ai_mode_label(ai_mode: &str) -> &'static str {
     match ai_mode {
-        "advanced" => "本地 4B",
-        "api" => "API 讲解",
+        "advanced" => "内置离线 AI",
+        "api" => "在线大模型 API",
         _ => "轻量伴学",
     }
 }
@@ -2496,6 +2496,77 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
 }
 
 #[tauri::command]
+fn is_offline_ai_ready(state: State<'_, Mutex<AppState>>) -> bool {
+    let base_dir = state.lock().unwrap_or_else(|e| e.into_inner()).base_dir.clone();
+    let dir = base_dir.join("backend").join("models").join("qwen3-4b-instruct-q4");
+    let has_gguf = std::fs::read_dir(&dir)
+        .ok()
+        .is_some_and(|entries| {
+            entries.flatten().any(|e| {
+                e.path().extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+            })
+        });
+    has_gguf && (dir.join("llama-server.exe").is_file() || dir.join("llama-cli.exe").is_file())
+}
+
+#[tauri::command]
+async fn install_offline_ai_model(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base_dir = app
+            .state::<Mutex<AppState>>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .base_dir
+            .clone();
+        let ps1 = base_dir.join("install_deps.ps1");
+        let ok = if ps1.is_file() {
+            Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &ps1.to_string_lossy(),
+                    "-InstDir",
+                    &base_dir.to_string_lossy(),
+                    "-Mode",
+                    "ai4b",
+                ])
+                .creation_flags(0x08000000)
+                .status()
+                .is_ok_and(|s| s.success())
+        } else {
+            let py = resolve_python(&base_dir);
+            let pip_ok = Command::new(&py)
+                .args(["-m", "pip", "install", "transformers>=4.51"])
+                .creation_flags(0x08000000)
+                .status()
+                .is_ok_and(|s| s.success());
+            let script = base_dir.join("backend").join("setup_singo_model.py");
+            pip_ok
+                && Command::new(&py)
+                    .arg(script)
+                    .creation_flags(0x08000000)
+                    .status()
+                    .is_ok_and(|s| s.success())
+        };
+        if !ok {
+            return Err("离线 AI 模型下载或安装失败，请检查网络连接后重试。".to_string());
+        }
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+        aist.stop();
+        aist.failed = false;
+        aist.select("advanced");
+        drop(aist);
+        let _ = app.emit("ai-model-installed", ());
+        Ok("离线 AI 模型已下载并配置完成，现已启用！".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_env_status(app: tauri::AppHandle) -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(move || {
         let base_dir = app
@@ -3070,6 +3141,8 @@ fn main() {
             lookup_word,
             lookup_word_ai,
             singo_capability,
+            is_offline_ai_ready,
+            install_offline_ai_model,
             test_api_connection,
             get_env_status,
             check_app_update,

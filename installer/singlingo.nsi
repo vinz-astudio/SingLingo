@@ -17,7 +17,6 @@ SetCompressor zlib
 !define MUI_ICON "..\tauri_app\src-tauri\icons\icon.ico"
 !define MUI_UNICON "..\tauri_app\src-tauri\icons\icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 SingLingo"
 
@@ -51,19 +50,19 @@ Function AiModePageCreate
     Abort
   ${EndIf}
 
-  ${NSD_CreateRadioButton} 0 4u 100% 14u "轻量伴学（默认推荐 · 零配置即用）"
+  ${NSD_CreateRadioButton} 0 2u 98% 15u "轻量伴学（默认推荐 · 免下载）"
   Pop $RadioOff
-  ${NSD_CreateLabel} 14u 18u 92% 22u "仅用内置 Oxford 5000 词典、短语库与本地笔记，不下载大模型，低内存/普通电脑均可流畅运行。"
+  ${NSD_CreateLabel} 14u 18u 94% 22u "使用内置词典、短语库与本地笔记，不占额外磁盘与内存，装完即用。"
   Pop $0
 
-  ${NSD_CreateRadioButton} 0 44u 100% 14u "本地 4B AI 模型（离线对话 + 整句精讲 · 需下载约 2.58 GB）"
+  ${NSD_CreateRadioButton} 0 44u 98% 15u "内置离线 AI（智能对话 + 深度精讲 · 约 2.58 GB）"
   Pop $RadioAdv
-  ${NSD_CreateLabel} 14u 58u 92% 24u "选择此项将在安装时自动下载 Qwen3-4B 模型与 llama.cpp 运行时，支持离线英文对话与深度歌词解析。"
+  ${NSD_CreateLabel} 14u 60u 94% 22u "安装时自动下载离线 AI 模型，支持全离线英语对话与歌词深度解析。"
   Pop $0
 
-  ${NSD_CreateRadioButton} 0 88u 100% 14u "在线 API 模式（高准确度 · 不占本机显存/磁盘）"
+  ${NSD_CreateRadioButton} 0 86u 98% 15u "在线大模型 API（免装本地模型）"
   Pop $RadioApi
-  ${NSD_CreateLabel} 14u 102u 92% 22u "无需下载本地大模型；安装完成后在软件「设置」填入 API 地址、模型与 Key 即可使用。"
+  ${NSD_CreateLabel} 14u 102u 94% 22u "不下载本地大模型；装完后直接在软件「设置」填入 API 地址与密钥即可。"
   Pop $0
 
   ${If} $SelectedAiMode == "advanced"
@@ -141,8 +140,8 @@ Section "英语语法分词与搜歌包 (spaCy + 联网搜歌)" SEC_LANG
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "核心桌面播放器、内置 Oxford 5000 词典与短语搭配库、起始英语曲库及桌面快捷方式（开箱即用）。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LANG} "安装联网搜歌下载组件与 spaCy 英文词性/词形分析模型（en_core_web_sm）。若本机未装 Python 将自动配置便携版 Python。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "含桌面播放器、内置词典、起始曲库与桌面快捷方式，装完即可直接听歌学英语。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LANG} "支持联网搜歌下载与英文词性分词。若本机没有 Python，将自动配置便携版。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"

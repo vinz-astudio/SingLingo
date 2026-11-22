@@ -595,7 +595,7 @@ function showAiStatus(capability) {
     off: "轻量伴学已启用。",
     checking: "正在检查所选模式…",
     guided: "已读取 API 配置，首次讲解时连接。",
-    conversation: "检测到 4B 对话模型，可用英语对话和曲库请求。",
+    conversation: "检测到内置离线 AI 模型，可用英语对话、深度精讲与曲库请求。",
     missing: currentAiMode === "api" ? "API 未配置。设置服务地址、模型和密钥后重启。" : "模型或运行环境缺失，当前使用轻量伴学。",
     failed: "上次 AI 调用失败，当前使用轻量伴学。",
   }[capability] || "当前使用轻量伴学。";
@@ -698,9 +698,51 @@ async function persistSettings() {
   }
 }
 
+const aiDownloadDialog = document.getElementById("aiDownloadDialog");
+const aiDownloadStatus = document.getElementById("aiDownloadStatus");
+const btnConfirmAiDownload = document.getElementById("btnConfirmAiDownload");
+const btnCancelAiDownload = document.getElementById("btnCancelAiDownload");
+
 document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
-  r.addEventListener("change", persistSettings);
+  r.addEventListener("change", async () => {
+    if (r.value === "advanced" && r.checked) {
+      const ready = await invoke("is_offline_ai_ready").catch(() => false);
+      if (!ready && aiDownloadDialog) {
+        if (aiDownloadStatus) aiDownloadStatus.textContent = "";
+        if (!aiDownloadDialog.open) aiDownloadDialog.showModal();
+        return;
+      }
+    }
+    persistSettings();
+  });
 });
+
+if (btnCancelAiDownload) {
+  btnCancelAiDownload.addEventListener("click", () => {
+    const offRadio = document.querySelector('input[name="aiModeRadio"][value="off"]');
+    if (offRadio) offRadio.checked = true;
+    aiDownloadDialog?.close();
+    persistSettings();
+  });
+}
+if (btnConfirmAiDownload) {
+  btnConfirmAiDownload.addEventListener("click", async () => {
+    btnConfirmAiDownload.disabled = true;
+    if (btnCancelAiDownload) btnCancelAiDownload.disabled = true;
+    if (aiDownloadStatus) aiDownloadStatus.textContent = "正在自动下载并配置离线 AI 模型与运行时（约 2.58 GB），请保持联网…";
+    try {
+      const msg = await invoke("install_offline_ai_model");
+      if (aiDownloadStatus) aiDownloadStatus.textContent = msg;
+      await persistSettings();
+      setTimeout(() => { aiDownloadDialog?.close(); }, 900);
+    } catch (e) {
+      if (aiDownloadStatus) aiDownloadStatus.textContent = String(e || "下载失败，请检查网络后重试。");
+    } finally {
+      btnConfirmAiDownload.disabled = false;
+      if (btnCancelAiDownload) btnCancelAiDownload.disabled = false;
+    }
+  });
+}
 setQuizEnabled.addEventListener("change", persistSettings);
 studyLevel.addEventListener("change", persistSettings);
 
