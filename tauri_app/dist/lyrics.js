@@ -1413,7 +1413,7 @@ function applyState(s) {
   }
 
   singingBadge.textContent = state.is_playing ? "Bot 正在唱" : "逐句模式";
-  if (s.active_line_idx !== lastRenderedLineIdx) {
+  if (s.lyrics_visible !== false && s.active_line_idx !== lastRenderedLineIdx) {
     lastRenderedLineIdx = s.active_line_idx;
     renderLineFocus(song);
     const lines = articleScroll.querySelectorAll(".lyric-line");
@@ -1541,6 +1541,7 @@ async function init() {
   let idlePollTick = 0;
   setInterval(async () => {
     if (document.hidden || statePolling) return;
+    if (state && state.lyrics_visible === false && (++idlePollTick % 10 !== 0)) return;
     if (!state?.is_playing && (++idlePollTick % 5 !== 0)) return;
     statePolling = true;
     try {

@@ -1754,8 +1754,21 @@ async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize
     .unwrap_or_default()
 }
 
+static DOCK_TIP_HOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DOCK_TIP_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
-fn show_dock_tip(app: tauri::AppHandle, client_x: f64, payload: serde_json::Value) {
+fn show_dock_tip(
+    app: tauri::AppHandle,
+    client_x: f64,
+    payload: serde_json::Value,
+    update_only: Option<bool>,
+) {
+    if update_only == Some(true)
+        && !DOCK_TIP_VISIBLE.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
     let Some(tip) = app.get_webview_window("dock-tip") else {
         return;
     };
@@ -1779,16 +1792,18 @@ fn show_dock_tip(app: tauri::AppHandle, client_x: f64, payload: serde_json::Valu
             let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(tx, ty.max(4))));
         }
     }
+    DOCK_TIP_VISIBLE.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = app.emit("dock-tip-data", payload);
-    let _ = tip.show();
+    if update_only != Some(true) {
+        let _ = tip.show();
+    }
 }
-
-static DOCK_TIP_HOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[tauri::command]
 fn set_dock_tip_hovered(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, hovered: bool) {
     DOCK_TIP_HOVERED.store(hovered, std::sync::atomic::Ordering::SeqCst);
     if !hovered {
+        DOCK_TIP_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(tip) = app.get_webview_window("dock-tip") {
             let _ = tip.hide();
         }
@@ -1800,6 +1815,7 @@ fn set_dock_tip_hovered(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>
             drop(st);
             let _ = app.emit("state-changed", snap);
         }
+        let _ = app.emit("dock-tip-closed", ());
     }
 }
 
@@ -1809,6 +1825,7 @@ fn hide_dock_tip(app: tauri::AppHandle, force: Option<bool>) {
         return;
     }
     DOCK_TIP_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
+    DOCK_TIP_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(tip) = app.get_webview_window("dock-tip") {
         let _ = tip.hide();
     }

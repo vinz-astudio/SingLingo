@@ -178,6 +178,25 @@ function scheduleDockTipHide() {
   }, 220);
 }
 
+let pointerOverTrigger = false;
+listen("dock-tip-closed", () => {
+  pausedByHover = false;
+  pointerOverTrigger = false;
+  hoverSeq++;
+  clearTimeout(hoverTimer);
+  clearTimeout(hideDockTipTimer);
+});
+document.addEventListener("mouseleave", () => {
+  pointerOverTrigger = false;
+  clearTimeout(hoverTimer);
+  scheduleDockTipHide();
+});
+window.addEventListener("blur", () => {
+  pointerOverTrigger = false;
+  clearTimeout(hoverTimer);
+  scheduleDockTipHide();
+});
+
 invoke("get_settings").then((s) => { if (s?.ai_mode) currentAiMode = s.ai_mode; }).catch(() => {});
 
 function fmtSec(ms) {
@@ -196,14 +215,18 @@ function updateLoopBtn(mode) {
 function attachDockWordHover(span, tok, tokIdx, state) {
   span.addEventListener("mouseenter", (e) => {
     if (barDragStartX !== null || barDragging) return;
+    pointerOverTrigger = true;
     clearTimeout(hoverTimer);
     clearTimeout(hideDockTipTimer);
     const mySeq = ++hoverSeq;
     const clientX = e.clientX;
     hoverTimer = setTimeout(async () => {
-      if (mySeq !== hoverSeq || barDragStartX !== null || barDragging) return;
+      if (!pointerOverTrigger || mySeq !== hoverSeq || barDragStartX !== null || barDragging) return;
       const didPause = await invoke("pause_for_hover").catch(() => false);
-      if (mySeq !== hoverSeq) return;
+      if (!pointerOverTrigger || mySeq !== hoverSeq) {
+        if (didPause) await invoke("resume_from_hover").catch(() => {});
+        return;
+      }
       if (didPause) pausedByHover = true;
       const tokensArr = (state.tokens || []).map((t) => t.text);
       const res = await invoke("lookup_word", {
@@ -216,7 +239,13 @@ function attachDockWordHover(span, tok, tokIdx, state) {
         tokKind: tok.kind || "word",
         grammarFocus: state.grammar_focus || "",
       }).catch(() => null);
-      if (!res || mySeq !== hoverSeq) return;
+      if (!res || !pointerOverTrigger || mySeq !== hoverSeq) {
+        if (pausedByHover && mySeq === hoverSeq) {
+          pausedByHover = false;
+          await invoke("resume_from_hover").catch(() => {});
+        }
+        return;
+      }
       const baseCtx =
         res.context_note ||
         (currentAiMode !== "off"
@@ -231,6 +260,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
           zh: res.zh_explain || "",
           ctx: baseCtx,
         },
+        updateOnly: false,
       }).catch(() => {});
 
       if (currentAiMode !== "off" && tok.kind !== "onomatopoeia" && state.text && mySeq === hoverSeq) {
@@ -246,6 +276,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
                   zh: res.zh_explain || "",
                   ctx: `Singo 按当前歌词句意判断：${aiNote}`,
                 },
+                updateOnly: true,
               }).catch(() => {});
             }
           })
@@ -255,6 +286,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
   });
 
   span.addEventListener("mouseleave", () => {
+    pointerOverTrigger = false;
     clearTimeout(hoverTimer);
     scheduleDockTipHide();
   });
@@ -268,6 +300,7 @@ function renderSlidingLyrics(state) {
     lyricPrev.textContent = state.prev_text || "";
     lyricNext.textContent = state.next_text || "";
     lyricCurr.innerHTML = "";
+    const frag = document.createDocumentFragment();
     const toks = state.tokens || [];
     if (toks.length === 0) {
       lyricCurr.textContent = state.text || "";
@@ -283,7 +316,7 @@ function renderSlidingLyrics(state) {
           span.textContent = tok.text;
           attachDockWordHover(span, tok, idx, state);
         }
-        lyricCurr.appendChild(span);
+        frag.appendChild(span);
       });
     }
     // Inline sentence translation trigger right at the end of the active lyric line (hover to trigger & auto-pause)
@@ -294,14 +327,18 @@ function renderSlidingLyrics(state) {
       tBtn.textContent = "译";
       tBtn.title = "悬停结合上下句翻译与理解本句";
       tBtn.addEventListener("mouseenter", (e) => {
+        pointerOverTrigger = true;
         clearTimeout(hoverTimer);
         clearTimeout(hideDockTipTimer);
         const mySeq = ++hoverSeq;
         const cx = e.clientX;
         hoverTimer = setTimeout(async () => {
-          if (mySeq !== hoverSeq) return;
+          if (!pointerOverTrigger || mySeq !== hoverSeq) return;
           const didPause = await invoke("pause_for_hover").catch(() => false);
-          if (mySeq !== hoverSeq) return;
+          if (!pointerOverTrigger || mySeq !== hoverSeq) {
+            if (didPause) await invoke("resume_from_hover").catch(() => {});
+            return;
+          }
           if (didPause) pausedByHover = true;
           await invoke("show_dock_tip", {
             clientX: cx,
@@ -312,6 +349,7 @@ function renderSlidingLyrics(state) {
               zh: state.text || "",
               ctx: "Singo 正在结合上下句解析…",
             },
+            updateOnly: false,
           }).catch(() => {});
           const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
             () => "暂无解析",
@@ -326,15 +364,20 @@ function renderSlidingLyrics(state) {
               zh: state.text || "",
               ctx: msg,
             },
+            updateOnly: true,
           }).catch(() => {});
         }, 200);
       });
       tBtn.addEventListener("mouseleave", () => {
+        pointerOverTrigger = false;
         clearTimeout(hoverTimer);
         scheduleDockTipHide();
       });
       tBtn.addEventListener("click", (e) => e.stopPropagation());
-      lyricCurr.appendChild(tBtn);
+      frag.appendChild(tBtn);
+    }
+    if (toks.length > 0 || state.song_idx !== null) {
+      lyricCurr.appendChild(frag);
     }
   }
 
@@ -352,8 +395,9 @@ function renderSlidingLyrics(state) {
   if (isNewLine) {
     lyricTrack.style.transition = "none";
     lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
-    void lyricTrack.offsetWidth;
-    lyricTrack.style.transition = "transform 0.22s linear";
+    requestAnimationFrame(() => {
+      lyricTrack.style.transition = "transform 0.22s linear";
+    });
   } else {
     lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
   }

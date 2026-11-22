@@ -125,8 +125,13 @@ for (let i = 0; i < EQ_COUNT; i++) {
   eqBars.push(line);
 }
 
+let eqRafId = 0;
+let lastEqTs = 0;
 function animateEq(ts) {
-  if (state.is_playing) {
+  eqRafId = 0;
+  if (!state.is_playing || document.hidden) return;
+  if (ts - lastEqTs >= 66) {
+    lastEqTs = ts;
     const t = ts * 0.004;
     for (let i = 0; i < EQ_COUNT; i++) {
       const a = (i / EQ_COUNT) * Math.PI * 2 + t * 0.35;
@@ -139,12 +144,17 @@ function animateEq(ts) {
       eqBars[i].setAttribute("y2", (59 + Math.sin(a) * r2).toFixed(1));
     }
   }
-  requestAnimationFrame(animateEq);
+  eqRafId = requestAnimationFrame(animateEq);
 }
-requestAnimationFrame(animateEq);
+function ensureEqLoop() {
+  if (state.is_playing && !document.hidden && !eqRafId) {
+    eqRafId = requestAnimationFrame(animateEq);
+  }
+}
 
 function renderState(s) {
   state = s;
+  ensureEqLoop();
   botWrap.classList.toggle("singing", !!s.is_playing);
   statusDot.classList.toggle("playing", !!s.is_playing);
   btnPlay.innerHTML = s.is_playing ? PAUSE_SVG : PLAY_SVG;
@@ -238,13 +248,13 @@ let orbPolling = false;
 let orbIdleTick = 0;
 setInterval(async () => {
   if (document.hidden || orbPolling) return;
-  if (!state?.is_playing && (++orbIdleTick % 4 !== 0)) return;
+  if (!state?.is_playing && (++orbIdleTick % 3 !== 0)) return;
   orbPolling = true;
   try {
     renderState(await invoke("get_state"));
   } finally {
     orbPolling = false;
   }
-}, 220);
+}, 1000);
 
 init();

@@ -110,12 +110,19 @@
     });
 
     const tipCard = document.getElementById("tipCard");
+    let tipHovered = false;
+    function leaveTip() {
+      if (!tipHovered) return;
+      tipHovered = false;
+      invoke("set_dock_tip_hovered", { hovered: false }).catch(() => {});
+    }
     tipCard.addEventListener("mouseenter", () => {
+      tipHovered = true;
       invoke("set_dock_tip_hovered", { hovered: true }).catch(() => {});
     });
-    tipCard.addEventListener("mouseleave", () => {
-      invoke("set_dock_tip_hovered", { hovered: false }).catch(() => {});
-    });
+    tipCard.addEventListener("mouseleave", leaveTip);
+    document.addEventListener("mouseleave", leaveTip);
+    window.addEventListener("blur", leaveTip);
 
     listen("font-size-updated", (e) => {
       if (e?.payload?.tip_font_size) applyTipSize(e.payload.tip_font_size);
