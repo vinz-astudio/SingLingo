@@ -37,6 +37,7 @@ Section "SingLingo 主程序与内置词典/曲库（必选）" SEC_CORE
   File "..\SingLingo.exe"
   File "..\setup_env.bat"
   File "..\requirements.txt"
+  File "install_deps.ps1"
 
   SetOutPath "$INSTDIR\backend"
   File "..\backend\*.py"
@@ -67,13 +68,13 @@ Section "SingLingo 主程序与内置词典/曲库（必选）" SEC_CORE
 SectionEnd
 
 Section "英语语法分词与搜歌包 (spaCy + 联网搜歌)" SEC_LANG
-  DetailPrint "正在下载并配置英语语法分词包 (en_core_web_sm) 与联网搜歌依赖..."
-  nsExec::ExecToLog 'cmd /c python -m pip install -r "$INSTDIR\requirements.txt" && python -m spacy download en_core_web_sm'
+  DetailPrint "正在检查 Python 环境并安装英语语法分词与搜歌组件..."
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install_deps.ps1" -InstDir "$INSTDIR" -Mode lang'
 SectionEnd
 
 Section /o "本地 4B AI 模型包 (Qwen3-4B，约 2.58 GB)" SEC_AI4B
   DetailPrint "正在下载本地 4B 对话与歌词精讲模型（约 2.58 GB，请保持联网）..."
-  nsExec::ExecToLog 'cmd /c python -m pip install "transformers>=4.51" && python "$INSTDIR\backend\setup_singo_model.py"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install_deps.ps1" -InstDir "$INSTDIR" -Mode ai4b'
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -87,9 +88,11 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
   RMDir /r "$INSTDIR\backend"
   RMDir /r "$INSTDIR\media"
+  RMDir /r "$INSTDIR\python"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\setup_env.bat"
   Delete "$INSTDIR\requirements.txt"
+  Delete "$INSTDIR\install_deps.ps1"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\SingLingo"

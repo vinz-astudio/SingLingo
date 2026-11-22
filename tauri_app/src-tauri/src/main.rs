@@ -26,9 +26,21 @@ use tauri::{
     Emitter, Manager, State,
 };
 
+fn resolve_python(base_dir: &Path) -> PathBuf {
+    let bundled = base_dir.join("python").join("python.exe");
+    if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from("python")
+    }
+}
+
 struct AiWorkerState {
     base_dir: PathBuf,
     provider: String,
+    api_base_url: String,
+    api_model: String,
+    api_key: String,
     failed: bool,
     child: Option<(Child, ChildStdin, BufReader<ChildStdout>)>,
 }
@@ -38,8 +50,23 @@ impl AiWorkerState {
         Self {
             base_dir,
             provider: String::new(),
+            api_base_url: String::new(),
+            api_model: String::new(),
+            api_key: String::new(),
             failed: false,
             child: None,
+        }
+    }
+
+    fn set_api_config(&mut self, url: &str, model: &str, key: &str) {
+        if self.api_base_url != url || self.api_model != model || self.api_key != key {
+            self.api_base_url = url.to_string();
+            self.api_model = model.to_string();
+            self.api_key = key.to_string();
+            if self.provider == "api" {
+                self.stop();
+                self.failed = false;
+            }
         }
     }
 
@@ -80,13 +107,23 @@ impl AiWorkerState {
             if !script.exists() {
                 return None;
             }
-            let mut cmd = Command::new("python");
+            let py = resolve_python(&self.base_dir);
+            let mut cmd = Command::new(py);
             cmd.arg(&script)
                 .env("SINGO_PROVIDER", &self.provider)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .creation_flags(0x08000000);
+            if !self.api_base_url.is_empty() {
+                cmd.env("SINGO_API_URL", &self.api_base_url);
+            }
+            if !self.api_model.is_empty() {
+                cmd.env("SINGO_API_MODEL", &self.api_model);
+            }
+            if !self.api_key.is_empty() {
+                cmd.env("SINGO_API_KEY", &self.api_key);
+            }
             if let Ok(mut ch) = cmd.spawn() {
                 if let (Some(stdin), Some(stdout)) = (ch.stdin.take(), ch.stdout.take()) {
                     self.child = Some((ch, stdin, BufReader::new(stdout)));
@@ -138,6 +175,7 @@ struct PlaybackState {
     is_loop_sentence: bool,
     loop_mode: String,
     volume: u32,
+    playback_speed: f32,
     lyrics_visible: bool,
     lyrics_timed: bool,
     lyric_offset_ms: i32,
@@ -186,6 +224,7 @@ impl AppState {
             }
         }
         audio.set_volume(settings.volume);
+        audio.set_speed(settings.playback_speed.clamp(0.5, 2.0));
         let mut st = Self {
             base_dir,
             media_dir,
@@ -366,6 +405,7 @@ impl AppState {
             is_loop_sentence: self.is_loop_sentence,
             loop_mode: self.loop_mode.clone(),
             volume: self.audio.volume,
+            playback_speed: self.audio.speed,
             lyrics_visible,
             lyrics_timed,
             lyric_offset_ms: song.map_or(0, |song| self.lyric_offset(song)),
@@ -803,6 +843,23 @@ fn next_song(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
 }
 
 #[tauri::command]
+fn set_playback_speed(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    speed: f32,
+) -> PlaybackState {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let clamped = speed.clamp(0.5, 2.0);
+    st.audio.set_speed(clamped);
+    st.settings.playback_speed = clamped;
+    st.settings.save(&st.media_dir);
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    let _ = app.emit("state-changed", snap.clone());
+    snap
+}
+
+#[tauri::command]
 fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let v = vol.min(100);
@@ -986,6 +1043,24 @@ fn get_settings(state: State<'_, Mutex<AppState>>) -> AppSettings {
     state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone()
 }
 
+fn apply_windows_autostart(enabled: bool) {
+    if let Ok(exe) = std::env::current_exe() {
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let val = format!("\"{}\"", exe.to_string_lossy());
+            let _ = Command::new("reg")
+                .args(["add", key, "/v", "SingLingo", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags(0x08000000)
+                .output();
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", key, "/v", "SingLingo", "/f"])
+                .creation_flags(0x08000000)
+                .output();
+        }
+    }
+}
+
 #[tauri::command]
 fn save_settings(
     app: tauri::AppHandle,
@@ -1001,6 +1076,10 @@ fn save_settings(
     dock_font_size: Option<u32>,
     card_font_size: Option<u32>,
     tip_font_size: Option<u32>,
+    api_base_url: Option<String>,
+    api_model: Option<String>,
+    api_key: Option<String>,
+    auto_launch: Option<bool>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -1027,6 +1106,21 @@ fn save_settings(
     if let Some(auto_trans) = auto_translate_on_startup {
         st.settings.auto_translate_on_startup = auto_trans;
     }
+    if let Some(u) = api_base_url {
+        st.settings.api_base_url = u.trim().to_string();
+    }
+    if let Some(m) = api_model {
+        st.settings.api_model = m.trim().to_string();
+    }
+    if let Some(k) = api_key {
+        st.settings.api_key = k.trim().to_string();
+    }
+    if let Some(al) = auto_launch {
+        if st.settings.auto_launch != al {
+            st.settings.auto_launch = al;
+            apply_windows_autostart(al);
+        }
+    }
     let mut font_changed = false;
     if let Some(sz) = dock_font_size {
         let clamped = sz.clamp(11, 22);
@@ -1052,13 +1146,17 @@ fn save_settings(
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
     drop(st);
+    {
+        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+        aist.set_api_config(&saved.api_base_url, &saved.api_model, &saved.api_key);
+        if changed {
+            aist.select(&saved.ai_mode);
+        }
+    }
     if font_changed {
         let _ = app.emit("font-size-updated", saved.clone());
     }
     if level_changed { let _ = app.emit("lyrics-profile-updated", ()); }
-    if changed {
-        ai.lock().unwrap_or_else(|e| e.into_inner()).select(&saved.ai_mode);
-    }
     saved
 }
 
@@ -1920,7 +2018,8 @@ fn call_song_cli(base_dir: &Path, args: &[&str]) -> Result<serde_json::Value, St
     if !script.is_file() {
         return Err("找不到搜歌脚本。请将 SingLingo.exe 放在完整项目目录中。".into());
     }
-    let output = Command::new("python")
+    let py = resolve_python(base_dir);
+    let output = Command::new(py)
         .arg(script).args(args).env("PYTHONIOENCODING", "utf-8")
         .creation_flags(0x08000000).output()
         .map_err(|_| "无法启动搜歌助手。请检查 Python 是否已安装。".to_owned())?;
@@ -2302,6 +2401,309 @@ fn bot_command_sync(
     BotReply::text(fallback.unwrap_or_else(|| "本地 AI 暂不可用。请确认 Python 依赖和模型文件已安装。".into()))
 }
 
+#[derive(Serialize)]
+struct VocabItem {
+    lemma: String,
+    word: String,
+    phonetic: String,
+    zh: String,
+    song: String,
+    count: u32,
+    quiz_correct: u32,
+    quiz_wrong: u32,
+    mastered: bool,
+}
+
+#[tauri::command]
+fn get_vocab_list(state: State<'_, Mutex<AppState>>) -> Vec<VocabItem> {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut items: Vec<VocabItem> = st
+        .log
+        .words
+        .values()
+        .map(|w| VocabItem {
+            lemma: w.lemma.clone(),
+            word: w.word.clone(),
+            phonetic: w.phonetic.clone(),
+            zh: w.zh.clone(),
+            song: w.song.clone(),
+            count: w.count,
+            quiz_correct: w.quiz_correct,
+            quiz_wrong: w.quiz_wrong,
+            mastered: w.mastered,
+        })
+        .collect();
+    items.sort_by(|a, b| a.mastered.cmp(&b.mastered).then_with(|| b.count.cmp(&a.count)));
+    items
+}
+
+#[tauri::command]
+fn toggle_vocab_mastered(state: State<'_, Mutex<AppState>>, lemma: String) -> bool {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let media_dir = st.media_dir.clone();
+    if let Some(w) = st.log.words.get_mut(&lemma) {
+        w.mastered = !w.mastered;
+        let m = w.mastered;
+        st.log.save(&media_dir);
+        return m;
+    }
+    false
+}
+
+#[tauri::command]
+fn delete_vocab_word(state: State<'_, Mutex<AppState>>, lemma: String) -> bool {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let media_dir = st.media_dir.clone();
+    let removed = st.log.words.remove(&lemma).is_some();
+    if removed {
+        st.log.save(&media_dir);
+    }
+    removed
+}
+
+#[tauri::command]
+async fn test_api_connection(app: tauri::AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let (url, model, key) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                st.settings.api_base_url.clone(),
+                st.settings.api_model.clone(),
+                st.settings.api_key.clone(),
+            )
+        };
+        if url.is_empty() || model.is_empty() || key.is_empty() {
+            return "请先填写 API 地址、模型名称与 API Key。".to_string();
+        }
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+        aist.set_api_config(&url, &model, &key);
+        aist.select("api");
+        let resp = aist.call_json(&serde_json::json!({
+            "cmd": "explain",
+            "line": "Hello, world!",
+            "level": "A2"
+        }));
+        if resp.as_ref().is_some_and(|r| r["ok"] == true) {
+            "连接成功！API 歌词讲解已就绪。".to_string()
+        } else {
+            "连接失败：请检查 API 地址（需完整 chat/completions 地址或 https）、模型名与密钥，以及本机 Python 环境。".to_string()
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "测试超时".to_string())
+}
+
+#[tauri::command]
+async fn get_env_status(app: tauri::AppHandle) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base_dir = app
+            .state::<Mutex<AppState>>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .base_dir
+            .clone();
+        let py = resolve_python(&base_dir);
+        let py_ok = Command::new(&py)
+            .arg("--version")
+            .creation_flags(0x08000000)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let spacy_ok = if py_ok {
+            Command::new(&py)
+                .args(["-c", "import spacy; spacy.load('en_core_web_sm')"])
+                .creation_flags(0x08000000)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        } else {
+            false
+        };
+        let model_ok = base_dir
+            .join("backend")
+            .join("models")
+            .join("qwen3-4b-instruct-q4")
+            .is_dir();
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "python_ok": py_ok,
+            "spacy_ok": spacy_ok,
+            "model_4b_ok": model_ok,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
+}
+
+#[tauri::command]
+async fn check_app_update() -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        let current = env!("CARGO_PKG_VERSION");
+        match ureq::get("https://api.github.com/repos/vinz-astudio/SingLingo/releases/latest")
+            .set("User-Agent", "SingLingo-Updater")
+            .timeout(std::time::Duration::from_secs(6))
+            .call()
+        {
+            Ok(resp) => {
+                if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                    let tag = json["tag_name"].as_str().unwrap_or("v1.0.0").to_string();
+                    let url = json["html_url"]
+                        .as_str()
+                        .unwrap_or("https://vinz-astudio.github.io/SingLingo/")
+                        .to_string();
+                    return serde_json::json!({ "ok": true, "current": current, "latest": tag, "url": url });
+                }
+            }
+            Err(_) => {}
+        }
+        serde_json::json!({
+            "ok": false,
+            "current": current,
+            "url": "https://vinz-astudio.github.io/SingLingo/"
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "current": env!("CARGO_PKG_VERSION") }))
+}
+
+fn parse_lrc_lines(lrc_text: &str) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    for raw in lrc_text.lines() {
+        let mut rest = raw.trim();
+        let mut stamps = Vec::new();
+        while let Some(after_open) = rest.strip_prefix('[') {
+            if let Some((tag, after_close)) = after_open.split_once(']') {
+                if let Some((min_s, sec_s)) = tag.split_once(':') {
+                    if let (Ok(m), Ok(s)) = (min_s.trim().parse::<f64>(), sec_s.trim().parse::<f64>()) {
+                        stamps.push(m * 60.0 + s);
+                        rest = after_close.trim();
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        if !stamps.is_empty() && !rest.is_empty() {
+            for t in stamps {
+                out.push((t, rest.to_string()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if out.is_empty() {
+        let plain: Vec<_> = lrc_text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .enumerate()
+            .map(|(i, l)| (i as f64 * 4.0, l.to_string()))
+            .collect();
+        if !plain.is_empty() {
+            return plain;
+        }
+        out.push((0.0, "（本地音频，未附带同步歌词）".to_string()));
+    }
+    out
+}
+
+#[tauri::command]
+fn import_local_song_bytes(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    mp3_name: String,
+    mp3_bytes: Vec<u8>,
+    lrc_text: Option<String>,
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<String, String> {
+    if mp3_bytes.is_empty() {
+        return Err("音频文件为空".into());
+    }
+    let clean_name: String = mp3_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect();
+    let file_name = if clean_name.to_lowercase().ends_with(".mp3") {
+        clean_name
+    } else {
+        format!("{clean_name}.mp3")
+    };
+    let stem = Path::new(&mp3_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Local Song")
+        .replace('_', " ");
+    let song_title = title.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| stem.clone());
+    let song_artist = artist.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "本地导入".to_string());
+    let song_id = format!(
+        "local_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(1)
+    );
+
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let dest = st.media_dir.join(&file_name);
+    std::fs::write(&dest, &mp3_bytes).map_err(|e| e.to_string())?;
+    let parsed_lines = parse_lrc_lines(lrc_text.as_deref().unwrap_or(""));
+    let lines_json: Vec<serde_json::Value> = parsed_lines
+        .iter()
+        .map(|(time, raw_text)| {
+            let tokens: Vec<serde_json::Value> = raw_text
+                .split_whitespace()
+                .map(|tok| {
+                    let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                    let lemma = if trimmed.is_empty() {
+                        tok.to_lowercase()
+                    } else {
+                        trimmed.to_lowercase()
+                    };
+                    serde_json::json!({
+                        "text": tok,
+                        "lemma": lemma,
+                        "type": if trimmed.is_empty() { "punct" } else { "word" }
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "time": time,
+                "raw_text": raw_text,
+                "tokens": tokens
+            })
+        })
+        .collect();
+
+    let lib_path = st.media_dir.join("library.json");
+    let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    obj.insert(
+        song_id.clone(),
+        serde_json::json!({
+            "id": song_id,
+            "title": song_title,
+            "artist": song_artist,
+            "audio_url": file_name,
+            "analysis": { "lines": lines_json }
+        }),
+    );
+    let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+    std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+
+    st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+    let idx = st.songs.iter().position(|s| s.id == song_id).unwrap_or(0);
+    st.load_song_inner(idx, true);
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    spawn_song_precache(app.clone(), idx);
+    let _ = app.emit("songs-updated", ());
+    let _ = app.emit("library-updated", ());
+    let _ = app.emit("state-changed", snap);
+    Ok(format!("已导入并播放《{}》", song_title))
+}
+
 fn resolve_base_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -2531,7 +2933,12 @@ mod singo_tests {
 fn main() {
     let base_dir = resolve_base_dir();
     let app_state = AppState::new(base_dir.clone());
-    let ai_state = AiWorkerState::new(base_dir);
+    let mut ai_state = AiWorkerState::new(base_dir);
+    ai_state.set_api_config(
+        &app_state.settings.api_base_url,
+        &app_state.settings.api_model,
+        &app_state.settings.api_key,
+    );
 
     tauri::Builder::default()
         .manage(Mutex::new(app_state))
@@ -2657,11 +3064,19 @@ fn main() {
             prev_song,
             next_song,
             set_volume,
+            set_playback_speed,
             set_loop_mode,
             toggle_loop_sentence,
             lookup_word,
             lookup_word_ai,
             singo_capability,
+            test_api_connection,
+            get_env_status,
+            check_app_update,
+            import_local_song_bytes,
+            get_vocab_list,
+            toggle_vocab_mastered,
+            delete_vocab_word,
             explain_current_lyric,
             explain_line_with_context,
             search_songs,

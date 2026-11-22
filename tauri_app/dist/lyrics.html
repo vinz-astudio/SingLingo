@@ -13,6 +13,7 @@
         <button id="tabLyrics" class="tab-btn active"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg><span>歌词</span></button>
         <button id="tabChat" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg><span>伴学</span></button>
         <button id="tabLibrary" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>曲库</span></button>
+        <button id="tabVocab" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span>生词</span></button>
         <button id="tabSettings" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>设置</span></button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">自动</button>
@@ -37,15 +38,31 @@
       <div class="lib-head">
         <div class="lib-head-row">
           <span class="lib-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>曲库与整句预译管理</span></span>
-          <button id="btnRetranslateAll" type="button" class="lib-btn primary"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span>一键更新全部翻译</span></button>
+          <div class="lib-actions">
+            <button id="btnImportLocal" type="button" class="lib-btn">导入本地 MP3/LRC</button>
+            <input id="localImportInput" type="file" accept=".mp3,.lrc" multiple hidden />
+            <button id="btnRetranslateAll" type="button" class="lib-btn primary"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span>一键更新全部翻译</span></button>
+          </div>
         </div>
         <label class="lib-auto-opt">
           <input id="chkAutoTranslate" type="checkbox" checked />
-          <span>打开工具时默认自动继续未完成的整句翻译</span>
+          <span>打开工具时默认自动继续未完成的整句翻译（支持直接拖入 .mp3 / .lrc 导入）</span>
         </label>
         <span id="libHint" class="lib-hint">下载后默认后台预译并保存复用；可按当前 AI 模型一键更新全部翻译。</span>
       </div>
       <div id="libraryList" class="lib-list"></div>
+    </div>
+
+    <!-- Vocabulary Book View -->
+    <div id="vocabView" class="card-view library-view" style="display:none;">
+      <div class="lib-head">
+        <div class="lib-head-row">
+          <span class="lib-title">生词本与复习记录</span>
+          <button id="btnExportVocab" type="button" class="lib-btn primary">导出 CSV (Anki)</button>
+        </div>
+        <span id="vocabHint" class="lib-hint">悬停查过的生词会自动记录在此，可标记已掌握或导出复习。</span>
+      </div>
+      <div id="vocabList" class="lib-list"></div>
     </div>
 
     <!-- Full Spacious Settings View -->
@@ -169,6 +186,40 @@
           <button id="saveProfileBtn" class="chip" type="button">保存 Profile</button>
         </div>
       </div>
+      <div class="set-section-title">API 歌词讲解配置（即时生效）</div>
+      <div class="set-profile-card">
+        <label class="set-font-row">
+          <span>API 地址</span>
+          <input id="apiBaseUrl" class="chat-input" type="url" placeholder="https://api.openai.com/v1/chat/completions" />
+        </label>
+        <label class="set-font-row">
+          <span>模型名称</span>
+          <input id="apiModel" class="chat-input" type="text" placeholder="例如 gpt-4o-mini / deepseek-chat" />
+        </label>
+        <label class="set-font-row">
+          <span>API Key</span>
+          <input id="apiKey" class="chat-input" type="password" placeholder="sk-..." />
+        </label>
+        <div class="set-profile-foot">
+          <span id="apiTestHint" class="lib-hint"></span>
+          <button id="btnTestApi" class="chip" type="button">保存并测试连接</button>
+        </div>
+      </div>
+      <label class="set-toggle-card">
+        <div>
+          <div class="set-card-title">开机自动启动 SingLingo</div>
+          <div class="set-card-desc">登录 Windows 时自动在桌面启动伴学助手。</div>
+        </div>
+        <input id="chkAutoLaunch" type="checkbox" />
+      </label>
+      <div class="set-section-title">环境状态与版本更新</div>
+      <div class="set-profile-card">
+        <div id="envStatusText" class="lib-hint">点击下方按钮检测本地语法分词包、4B 模型状态或检查新版。</div>
+        <div class="set-profile-foot">
+          <button id="btnCheckEnv" class="chip" type="button">检测组件状态</button>
+          <button id="btnCheckUpdate" class="chip" type="button">检查更新</button>
+        </div>
+      </div>
     </div>
 
     <!-- Proactive Vocabulary Mini-Quiz Card -->
@@ -208,6 +259,7 @@
       <div class="chip-row">
         <button id="lyricExplain" class="chip" type="button" aria-controls="lyricDetail" disabled>讲解当前句</button>
         <button id="lyricVocabulary" class="chip" type="button" aria-controls="lyricDetail" disabled>词汇依据</button>
+        <button id="btnCardSpeed" class="chip" type="button" title="切换播放倍速 (0.75x / 0.85x / 1.0x / 1.25x)">1.0x</button>
         <div class="font-step-group" style="margin-left:auto;" title="调整歌词区域字号">
           <button id="btnCardFontDec" class="font-step-btn" type="button" title="缩小歌词字号">A-</button>
           <button id="btnCardFontInc" class="font-step-btn" type="button" title="放大歌词字号">A+</button>

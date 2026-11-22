@@ -34,10 +34,18 @@ let aiCapability = "off";
 const tabLyrics = document.getElementById("tabLyrics");
 const tabChat = document.getElementById("tabChat");
 const tabLibrary = document.getElementById("tabLibrary");
+const tabVocab = document.getElementById("tabVocab");
 const tabSettings = document.getElementById("tabSettings");
 const lyricsView = document.getElementById("lyricsView");
 const chatView = document.getElementById("chatView");
 const libraryView = document.getElementById("libraryView");
+const vocabView = document.getElementById("vocabView");
+const vocabList = document.getElementById("vocabList");
+const vocabHint = document.getElementById("vocabHint");
+const btnExportVocab = document.getElementById("btnExportVocab");
+const btnImportLocal = document.getElementById("btnImportLocal");
+const localImportInput = document.getElementById("localImportInput");
+const btnCardSpeed = document.getElementById("btnCardSpeed");
 const libraryList = document.getElementById("libraryList");
 const libHint = document.getElementById("libHint");
 const btnRetranslateAll = document.getElementById("btnRetranslateAll");
@@ -113,10 +121,12 @@ function setTab(tab) {
   tabLyrics.classList.toggle("active", tab === "lyrics");
   tabChat.classList.toggle("active", tab === "chat");
   tabLibrary.classList.toggle("active", tab === "library");
+  if (tabVocab) tabVocab.classList.toggle("active", tab === "vocab");
   tabSettings.classList.toggle("active", tab === "settings");
   lyricsView.style.display = tab === "lyrics" ? "flex" : "none";
   chatView.style.display = tab === "chat" ? "flex" : "none";
   libraryView.style.display = tab === "library" ? "flex" : "none";
+  if (vocabView) vocabView.style.display = tab === "vocab" ? "flex" : "none";
   settingsView.style.display = tab === "settings" ? "flex" : "none";
   updateChromeForHeight();
   if (tab === "chat") {
@@ -124,13 +134,118 @@ function setTab(tab) {
     refreshAiStatus();
   }
   if (tab === "library") loadLibraryOverview();
+  if (tab === "vocab") loadVocabList();
   if (tab === "settings") loadSettingsIntoUi();
 }
 
 tabLyrics.addEventListener("click", () => setTab("lyrics"));
 tabChat.addEventListener("click", () => setTab("chat"));
 tabLibrary.addEventListener("click", () => setTab("library"));
+if (tabVocab) tabVocab.addEventListener("click", () => setTab("vocab"));
 tabSettings.addEventListener("click", () => setTab("settings"));
+
+async function handleLocalFiles(files) {
+  const arr = Array.from(files || []);
+  const mp3 = arr.find((f) => f.name.toLowerCase().endsWith(".mp3"));
+  if (!mp3) {
+    if (libHint) libHint.textContent = "请选择至少一个 .mp3 音频文件（可同时附带 .lrc 歌词）。";
+    return;
+  }
+  const lrc = arr.find((f) => f.name.toLowerCase().endsWith(".lrc"));
+  try {
+    if (libHint) libHint.textContent = `正在导入《${mp3.name}》…`;
+    const mp3Bytes = Array.from(new Uint8Array(await mp3.arrayBuffer()));
+    const lrcText = lrc ? await lrc.text() : null;
+    const msg = await invoke("import_local_song_bytes", {
+      mp3Name: mp3.name,
+      mp3Bytes,
+      lrcText,
+    });
+    if (libHint) libHint.textContent = msg;
+    loadLibraryOverview();
+  } catch (e) {
+    if (libHint) libHint.textContent = `导入失败：${e}`;
+  }
+}
+if (btnImportLocal && localImportInput) {
+  btnImportLocal.addEventListener("click", () => localImportInput.click());
+  localImportInput.addEventListener("change", () => {
+    handleLocalFiles(localImportInput.files);
+    localImportInput.value = "";
+  });
+}
+if (libraryView) {
+  libraryView.addEventListener("dragover", (e) => { e.preventDefault(); });
+  libraryView.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer?.files?.length) handleLocalFiles(e.dataTransfer.files);
+  });
+}
+
+let cachedVocabItems = [];
+async function loadVocabList() {
+  if (!vocabList) return;
+  cachedVocabItems = await invoke("get_vocab_list").catch(() => []);
+  vocabList.innerHTML = "";
+  if (!cachedVocabItems.length) {
+    vocabList.innerHTML = `<div class="lib-empty">暂无查词记录。悬停歌词中的英文单词即可自动收入生词本。</div>`;
+    return;
+  }
+  cachedVocabItems.forEach((v) => {
+    const row = document.createElement("div");
+    row.className = "lib-item";
+    const info = document.createElement("div");
+    info.className = "lib-info";
+    const title = document.createElement("div");
+    title.className = "lib-song-title";
+    title.textContent = `${v.word}${v.phonetic ? " " + v.phonetic : ""}${v.mastered ? "（已掌握）" : ""}`;
+    const meta = document.createElement("div");
+    meta.className = "lib-meta";
+    meta.textContent = `${v.zh || "暂无释义"} · 查词 ${v.count} 次${v.song ? " · 出自《" + v.song + "》" : ""}`;
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "lib-actions";
+    const mBtn = document.createElement("button");
+    mBtn.type = "button";
+    mBtn.className = `lib-btn${v.mastered ? "" : " primary"}`;
+    mBtn.textContent = v.mastered ? "取消掌握" : "标记掌握";
+    mBtn.addEventListener("click", async () => {
+      await invoke("toggle_vocab_mastered", { lemma: v.lemma }).catch(() => {});
+      loadVocabList();
+    });
+    const dBtn = document.createElement("button");
+    dBtn.type = "button";
+    dBtn.className = "lib-btn danger";
+    dBtn.textContent = "移除";
+    dBtn.addEventListener("click", async () => {
+      await invoke("delete_vocab_word", { lemma: v.lemma }).catch(() => {});
+      loadVocabList();
+    });
+    actions.append(mBtn, dBtn);
+    row.append(info, actions);
+    vocabList.appendChild(row);
+  });
+}
+if (btnExportVocab) {
+  btnExportVocab.addEventListener("click", () => {
+    if (!cachedVocabItems.length) {
+      if (vocabHint) vocabHint.textContent = "生词本为空，暂无可导出的单词。";
+      return;
+    }
+    const esc = (s) => `"${String(s || "").replace(/"/g, '""')}"`;
+    const rows = ["word,phonetic,meaning,song,lookups,mastered"];
+    cachedVocabItems.forEach((v) => {
+      rows.push([esc(v.word), esc(v.phonetic), esc(v.zh), esc(v.song), v.count, v.mastered ? "1" : "0"].join(","));
+    });
+    const blob = new Blob(["\uFEFF" + rows.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "SingLingo-Vocab.csv";
+    a.click();
+    if (vocabHint) vocabHint.textContent = `已导出 ${cachedVocabItems.length} 个生词到 SingLingo-Vocab.csv（可直接导入 Anki）。`;
+  });
+}
 
 async function loadLibraryOverview() {
   if (!libraryList) return;
@@ -420,6 +535,15 @@ const tipFontSlider = document.getElementById("tipFontSlider");
 const tipFontVal = document.getElementById("tipFontVal");
 const btnTipFontDec = document.getElementById("btnTipFontDec");
 const btnTipFontInc = document.getElementById("btnTipFontInc");
+const apiBaseUrl = document.getElementById("apiBaseUrl");
+const apiModel = document.getElementById("apiModel");
+const apiKey = document.getElementById("apiKey");
+const btnTestApi = document.getElementById("btnTestApi");
+const apiTestHint = document.getElementById("apiTestHint");
+const chkAutoLaunch = document.getElementById("chkAutoLaunch");
+const envStatusText = document.getElementById("envStatusText");
+const btnCheckEnv = document.getElementById("btnCheckEnv");
+const btnCheckUpdate = document.getElementById("btnCheckUpdate");
 
 let currentDockFontSize = 14;
 let currentCardFontSize = 14;
@@ -498,6 +622,10 @@ async function loadSettingsIntoUi() {
   studyStyle.value = s.study_style || "";
   if (userProfileInput) userProfileInput.value = s.user_profile || "";
   if (chkAutoTranslate) chkAutoTranslate.checked = s.auto_translate_on_startup !== false;
+  if (apiBaseUrl) apiBaseUrl.value = s.api_base_url || "";
+  if (apiModel) apiModel.value = s.api_model || "";
+  if (apiKey) apiKey.value = s.api_key || "";
+  if (chkAutoLaunch) chkAutoLaunch.checked = !!s.auto_launch;
   applyFontSizesToUi(s.dock_font_size || 14, s.card_font_size || 14, s.tip_font_size || 13);
   document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
@@ -556,6 +684,10 @@ async function persistSettings() {
       dockFontSize: currentDockFontSize,
       cardFontSize: currentCardFontSize,
       tipFontSize: currentTipFontSize,
+      apiBaseUrl: apiBaseUrl ? apiBaseUrl.value : undefined,
+      apiModel: apiModel ? apiModel.value : undefined,
+      apiKey: apiKey ? apiKey.value : undefined,
+      autoLaunch: chkAutoLaunch ? chkAutoLaunch.checked : undefined,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
@@ -720,6 +852,55 @@ if (btnTipFontInc) {
 }
 listen("font-size-updated", (e) => {
   if (e?.payload) applyFontSizesToUi(e.payload.dock_font_size, e.payload.card_font_size, e.payload.tip_font_size);
+});
+if (chkAutoLaunch) chkAutoLaunch.addEventListener("change", persistSettings);
+[apiBaseUrl, apiModel, apiKey].forEach((el) => {
+  if (el) el.addEventListener("change", persistSettings);
+});
+if (btnTestApi) {
+  btnTestApi.addEventListener("click", async () => {
+    await persistSettings();
+    if (apiTestHint) apiTestHint.textContent = "正在测试 API 连接…";
+    const msg = await invoke("test_api_connection").catch(() => "连接测试失败");
+    if (apiTestHint) apiTestHint.textContent = msg;
+  });
+}
+if (btnCheckEnv) {
+  btnCheckEnv.addEventListener("click", async () => {
+    if (envStatusText) envStatusText.textContent = "正在检测组件状态…";
+    const st = await invoke("get_env_status").catch(() => null);
+    if (envStatusText && st) {
+      envStatusText.textContent = `当前版本 v${st.version} · Python: ${st.python_ok ? "已就绪" : "未检测到"} · 英文分词包: ${st.spacy_ok ? "已就绪" : "未安装"} · 本地 4B 模型: ${st.model_4b_ok ? "已就绪" : "未安装"}`;
+    }
+  });
+}
+if (btnCheckUpdate) {
+  btnCheckUpdate.addEventListener("click", async () => {
+    if (envStatusText) envStatusText.textContent = "正在检查 GitHub 最新版本…";
+    const res = await invoke("check_app_update").catch(() => null);
+    if (envStatusText && res) {
+      envStatusText.textContent = res.ok
+        ? `当前 v${res.current} · 最新版本 ${res.latest}（可在 ${res.url} 下载最新安装包）`
+        : `当前 v${res.current} · 检查更新失败，请稍后重试。`;
+    }
+  });
+}
+if (btnCardSpeed) {
+  btnCardSpeed.addEventListener("click", () => {
+    const speeds = [0.75, 0.85, 1.0, 1.25];
+    const cur = Number(state?.playback_speed || 1.0);
+    const idx = speeds.findIndex((s) => Math.abs(s - cur) < 0.04);
+    const next = speeds[(idx + 1) % speeds.length];
+    invoke("set_playback_speed", { speed: next }).catch(() => {});
+  });
+}
+window.addEventListener("keydown", (e) => {
+  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+  if (e.code === "Space" || e.key === "MediaPlayPause") { e.preventDefault(); invoke("toggle_play").catch(() => {}); }
+  else if (e.code === "ArrowLeft") { e.preventDefault(); invoke("prev_line").catch(() => {}); }
+  else if (e.code === "ArrowRight") { e.preventDefault(); invoke("next_line").catch(() => {}); }
+  else if (e.key === "MediaTrackPrevious") { e.preventDefault(); invoke("prev_song").catch(() => {}); }
+  else if (e.key === "MediaTrackNext") { e.preventDefault(); invoke("next_song").catch(() => {}); }
 });
 
 function showQuiz(q) {
@@ -1166,6 +1347,10 @@ function applyState(s) {
   totTime.textContent = fmtSec(s.len_ms);
   if (!scrubbing && s.len_ms > 0) {
     scrubBar.value = Math.round((s.pos_ms / s.len_ms) * 1000);
+  }
+  if (btnCardSpeed) {
+    const sp = Number(s.playback_speed || 1.0);
+    btnCardSpeed.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
   }
   updateChromeForHeight();
 }

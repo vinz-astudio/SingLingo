@@ -478,6 +478,8 @@ pub struct WordStat {
     pub quiz_wrong: u32,
     #[serde(default)]
     pub quiz_last_seen: u64,
+    #[serde(default)]
+    pub mastered: bool,
 }
 
 impl WordStat {
@@ -692,6 +694,16 @@ pub struct AppSettings {
     pub card_font_size: u32,
     #[serde(default = "default_tip_font_size")]
     pub tip_font_size: u32,
+    #[serde(default)]
+    pub api_base_url: String,
+    #[serde(default)]
+    pub api_model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_speed")]
+    pub playback_speed: f32,
+    #[serde(default)]
+    pub auto_launch: bool,
     #[serde(default = "default_loop_mode")]
     pub loop_mode: String,
     #[serde(default)]
@@ -723,6 +735,9 @@ fn default_font_size() -> u32 {
 fn default_tip_font_size() -> u32 {
     13
 }
+fn default_speed() -> f32 {
+    1.0
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -738,6 +753,11 @@ impl Default for AppSettings {
             dock_font_size: default_font_size(),
             card_font_size: default_font_size(),
             tip_font_size: default_tip_font_size(),
+            api_base_url: String::new(),
+            api_model: String::new(),
+            api_key: String::new(),
+            playback_speed: default_speed(),
+            auto_launch: false,
             loop_mode: default_loop_mode(),
             windows: Default::default(),
             lyric_offsets_ms: BTreeMap::new(),

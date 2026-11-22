@@ -8,6 +8,7 @@ const prevLineBtn = document.getElementById("dockPrevLine");
 const nextLineBtn = document.getElementById("dockNextLine");
 const nextSongBtn = document.getElementById("dockNextSong");
 const loopBtn = document.getElementById("dockLoop");
+const speedBtn = document.getElementById("dockSpeed");
 const volBtn = document.getElementById("dockVolBtn");
 const volBox = document.getElementById("dockVolBox");
 const volSlider = document.getElementById("dockVol");
@@ -356,6 +357,11 @@ async function refresh() {
     play.innerHTML = state.is_playing ? SVG_PAUSE : SVG_PLAY;
     play.title = state.is_playing ? "暂停" : "播放";
     updateLoopBtn(state.loop_mode);
+    if (speedBtn) {
+      const sp = Number(state.playback_speed || 1.0);
+      speedBtn.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
+      speedBtn.classList.toggle("active", Math.abs(sp - 1.0) > 0.02);
+    }
     if (!volSlider.matches(":active")) volSlider.value = state.volume ?? 45;
     dockCurTime.textContent = fmtSec(state.pos_ms);
     dockTotTime.textContent = fmtSec(state.len_ms);
@@ -423,6 +429,25 @@ loopBtn.addEventListener("click", () => {
   const cur = loopBtn.dataset.mode || "list";
   const next = order[(order.indexOf(cur) + 1) % order.length];
   act("set_loop_mode", { mode: next });
+});
+
+if (speedBtn) {
+  speedBtn.addEventListener("click", () => {
+    const speeds = [0.75, 0.85, 1.0, 1.25];
+    const cur = Number(currentState?.playback_speed || 1.0);
+    const idx = speeds.findIndex((s) => Math.abs(s - cur) < 0.04);
+    const next = speeds[(idx + 1) % speeds.length];
+    act("set_playback_speed", { speed: next });
+  });
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+  if (e.code === "Space" || e.key === "MediaPlayPause") { e.preventDefault(); act("toggle_play"); }
+  else if (e.code === "ArrowLeft") { e.preventDefault(); act("prev_line"); }
+  else if (e.code === "ArrowRight") { e.preventDefault(); act("next_line"); }
+  else if (e.key === "MediaTrackPrevious") { e.preventDefault(); act("prev_song"); }
+  else if (e.key === "MediaTrackNext") { e.preventDefault(); act("next_song"); }
 });
 
 volBtn.addEventListener("click", (e) => {
