@@ -732,6 +732,25 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       if (res.context_note) {
         tipContext.textContent = res.context_note;
         tipContext.style.display = "block";
+      } else if (currentAiMode !== "off") {
+        tipContext.textContent = "🤖 Singo 正在结合本句语境解析…";
+        tipContext.style.display = "block";
+      }
+
+      if (currentAiMode !== "off" && tok.type !== "onomatopoeia" && line.raw_text) {
+        const hoverToken = `${tok.text}|${line.raw_text}`;
+        el.dataset.activeHover = hoverToken;
+        invoke("lookup_word_ai", {
+          word: tok.text,
+          lineText: line.raw_text,
+        })
+          .then((aiNote) => {
+            if (aiNote && tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
+              tipContext.textContent = `🤖 Singo 按本句语境判断：${aiNote}`;
+              tipContext.style.display = "block";
+            }
+          })
+          .catch(() => {});
       }
     }, 200);
   });
@@ -780,6 +799,26 @@ function renderTokensInto(container, line, lineIdx) {
     }
     container.appendChild(span);
   });
+  const tBtn = document.createElement("button");
+  tBtn.type = "button";
+  tBtn.className = "line-trans-btn";
+  tBtn.textContent = "译";
+  tBtn.title = "结合上下句翻译与理解本句";
+  tBtn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    let box = container.querySelector(".line-trans-box");
+    if (box) {
+      box.remove();
+      return;
+    }
+    box = document.createElement("div");
+    box.className = "line-trans-box";
+    box.textContent = "🤖 Singo 正在结合上下句解析…";
+    container.appendChild(box);
+    const msg = await invoke("explain_line_with_context", { lineIdx }).catch(() => "暂无解析");
+    box.textContent = msg;
+  });
+  container.appendChild(tBtn);
 }
 
 function renderSongLyrics(song) {

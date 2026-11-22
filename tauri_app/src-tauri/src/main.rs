@@ -1000,7 +1000,12 @@ fn set_bot_layout(app: tauri::AppHandle, bar: bool, expanded: bool) {
     }
 }
 
-fn open_card_near_dock(app: &tauri::AppHandle, event_name: &str, payload: &str) {
+fn open_card_near_dock(
+    app: &tauri::AppHandle,
+    event_name: &str,
+    payload: &str,
+    anchor_x: Option<f64>,
+) {
     let dock_edge = app
         .state::<Mutex<AppState>>()
         .lock()
@@ -1015,9 +1020,15 @@ fn open_card_near_dock(app: &tauri::AppHandle, event_name: &str, payload: &str) 
             if let (Ok(dpos), Ok(dsz), Ok(csz)) =
                 (dock_win.outer_position(), dock_win.outer_size(), card.outer_size())
             {
+                let sf = dock_win.scale_factor().unwrap_or(1.0);
                 let cw = csz.width as i32;
                 let ch = csz.height as i32;
-                let tx = dpos.x + 12;
+                let raw_x = match anchor_x {
+                    Some(ax) => dpos.x + (ax * sf) as i32 - (cw / 2),
+                    None => dpos.x + 12,
+                };
+                let max_x = (dpos.x + dsz.width as i32 - cw - 8).max(dpos.x + 8);
+                let tx = raw_x.clamp(dpos.x + 8, max_x);
                 let ty = match edge {
                     lyric_dock::Edge::Bottom => dpos.y - ch - 8,
                     lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 8,
@@ -1036,12 +1047,12 @@ fn open_card_near_dock(app: &tauri::AppHandle, event_name: &str, payload: &str) 
 }
 
 #[tauri::command]
-fn open_settings_tab(app: tauri::AppHandle) {
-    open_card_near_dock(&app, "open-settings", "");
+fn open_settings_tab(app: tauri::AppHandle, anchor_x: Option<f64>) {
+    open_card_near_dock(&app, "open-settings", "", anchor_x);
 }
 
 #[tauri::command]
-fn open_chat_tab(app: tauri::AppHandle) {
+fn open_chat_tab(app: tauri::AppHandle, anchor_x: Option<f64>) {
     if let Some(card) = app.get_webview_window("lyrics") {
         if card.is_visible().unwrap_or(false) {
             let _ = card.set_focus();
@@ -1049,7 +1060,131 @@ fn open_chat_tab(app: tauri::AppHandle) {
             return;
         }
     }
-    open_card_near_dock(&app, "switch-card-tab", "chat");
+    open_card_near_dock(&app, "switch-card-tab", "chat", anchor_x);
+}
+
+fn ai_cache_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("backend").join("data").join("ai_context_cache.json")
+}
+
+fn read_ai_cache(base_dir: &Path, key: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(ai_cache_path(base_dir)).ok()?;
+    let map: std::collections::HashMap<String, String> = serde_json::from_str(&raw).ok()?;
+    map.get(key).cloned()
+}
+
+fn write_ai_cache(base_dir: &Path, key: String, val: String) {
+    let p = ai_cache_path(base_dir);
+    let mut map: std::collections::HashMap<String, String> = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.insert(key, val);
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+#[tauri::command]
+async fn lookup_word_ai(
+    app: tauri::AppHandle,
+    word: String,
+    line_text: String,
+) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let (ai_mode, base_dir) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.settings.ai_mode.clone(), st.base_dir.clone())
+        };
+        if ai_mode == "off" || word.trim().is_empty() || line_text.trim().is_empty() {
+            return String::new();
+        }
+        let key = format!("{}|{}", word.trim().to_lowercase(), line_text.trim());
+        if let Some(cached) = read_ai_cache(&base_dir, &key) {
+            return cached;
+        }
+        let req = serde_json::json!({
+            "cmd": "hover",
+            "word": word,
+            "line": line_text,
+        });
+        let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(resp) = st.call_json(&req) {
+            if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
+                let trimmed = ctx_txt.trim().to_string();
+                if !trimmed.is_empty() {
+                    write_ai_cache(&base_dir, key, trimmed.clone());
+                    return trimmed;
+                }
+            }
+        }
+        String::new()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize>) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let (base_dir, song_id, idx, prev_l, curr_l, next_l, fast_fallback, ai_mode) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(song) = st.current_song() else {
+                return "当前没有可讲解的歌词。".to_string();
+            };
+            let target = line_idx.unwrap_or(st.active_line_idx);
+            let lines = &song.analysis.lines;
+            let curr = lines.get(target).map(|l| l.raw_text.clone()).unwrap_or_default();
+            let prev = target.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.raw_text.clone()).unwrap_or_default();
+            let next = lines.get(target + 1).map(|l| l.raw_text.clone()).unwrap_or_default();
+            let fast = lines
+                .get(target)
+                .map(|l| explain_line_fast(l, &song.grammar_focus, &st.settings.study_level, None))
+                .unwrap_or_default();
+            (
+                st.base_dir.clone(),
+                song.id.clone(),
+                target,
+                prev,
+                curr,
+                next,
+                fast,
+                st.settings.ai_mode.clone(),
+            )
+        };
+        if curr_l.is_empty() {
+            return fast_fallback;
+        }
+        let cache_key = format!("sent|{}|{}", song_id, idx);
+        if let Some(cached) = read_ai_cache(&base_dir, &cache_key) {
+            return cached;
+        }
+        if ai_mode != "off" {
+            let req = serde_json::json!({
+                "cmd": "sentence",
+                "prev": prev_l,
+                "curr": curr_l,
+                "next": next_l,
+            });
+            let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(resp) = aist.call_json(&req) {
+                if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()) {
+                    let trimmed = reply.trim().to_string();
+                    if !trimmed.is_empty() {
+                        write_ai_cache(&base_dir, cache_key, trimmed.clone());
+                        return trimmed;
+                    }
+                }
+            }
+        }
+        fast_fallback
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -2077,8 +2212,10 @@ fn main() {
             set_loop_mode,
             toggle_loop_sentence,
             lookup_word,
+            lookup_word_ai,
             singo_capability,
             explain_current_lyric,
+            explain_line_with_context,
             search_songs,
             import_song_candidate,
             bot_command,

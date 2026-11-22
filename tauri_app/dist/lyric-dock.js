@@ -2,7 +2,6 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const singoBtn = document.getElementById("dockSingo");
-const explainBtn = document.getElementById("dockExplain");
 const play = document.getElementById("dockPlay");
 const prevLineBtn = document.getElementById("dockPrevLine");
 const nextLineBtn = document.getElementById("dockNextLine");
@@ -52,12 +51,14 @@ let edge = null;
 let timer;
 let revision = 0;
 let reading = false;
-let changing = false;
 let scrubbing = false;
 let currentState = null;
 let renderedLineKey = "";
 let hoverTimer = null;
 let pausedByHover = false;
+let currentAiMode = "essential";
+
+invoke("get_settings").then((s) => { if (s?.ai_mode) currentAiMode = s.ai_mode; }).catch(() => {});
 
 function fmtSec(ms) {
   const s = Math.max(0, Math.floor((ms || 0) / 1000));
@@ -71,9 +72,6 @@ function updateLoopBtn(mode) {
   loopBtn.title = LOOP_ICONS[m].tip;
   loopBtn.classList.toggle("active", m !== "list");
 }
-
-let currentAiMode = "essential";
-invoke("get_settings").then((s) => { if (s?.ai_mode) currentAiMode = s.ai_mode; }).catch(() => {});
 
 function attachDockWordHover(span, tok, tokIdx, state) {
   span.addEventListener("mouseenter", (e) => {
@@ -96,9 +94,9 @@ function attachDockWordHover(span, tok, tokIdx, state) {
       if (!res) return;
       const baseCtx =
         res.context_note ||
-        (currentAiMode === "always"
+        (currentAiMode !== "off"
           ? "🤖 Singo 正在按当前歌词句意解析…"
-          : "⚡ 按需轻量：词典与短语速查");
+          : "🪶 纯本地模式：未启用 AI 语境解析");
       await invoke("show_dock_tip", {
         clientX,
         payload: {
@@ -110,7 +108,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
         },
       }).catch(() => {});
 
-      if (currentAiMode === "always" && tok.kind !== "onomatopoeia" && state.text) {
+      if (currentAiMode !== "off" && tok.kind !== "onomatopoeia" && state.text) {
         const hoverKey = `${tok.text}|${state.text}`;
         span.dataset.activeHover = hoverKey;
         invoke("lookup_word_ai", { word: tok.text, lineText: state.text })
@@ -146,7 +144,8 @@ function attachDockWordHover(span, tok, tokIdx, state) {
 
 function renderSlidingLyrics(state) {
   const key = `${state.song_idx}|${state.line_idx}|${state.text}`;
-  if (key !== renderedLineKey) {
+  const isNewLine = key !== renderedLineKey;
+  if (isNewLine) {
     renderedLineKey = key;
     lyricPrev.textContent = state.prev_text || "";
     lyricNext.textContent = state.next_text || "";
@@ -169,9 +168,45 @@ function renderSlidingLyrics(state) {
         lyricCurr.appendChild(span);
       });
     }
+    // Inline sentence translation trigger right at the end of the active lyric line
+    if (state.song_idx !== null) {
+      const tBtn = document.createElement("button");
+      tBtn.type = "button";
+      tBtn.className = "dock-line-trans";
+      tBtn.textContent = "译";
+      tBtn.title = "结合上下句翻译与理解本句";
+      tBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const cx = e.clientX;
+        await invoke("show_dock_tip", {
+          clientX: cx,
+          payload: {
+            word: "💡 整句对照理解",
+            phonetic: state.song_title || "",
+            phrase: "",
+            zh: state.text || "",
+            ctx: "🤖 Singo 正在结合上下句解析…",
+          },
+        }).catch(() => {});
+        const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
+          () => "暂无解析",
+        );
+        await invoke("show_dock_tip", {
+          clientX: cx,
+          payload: {
+            word: "💡 整句对照理解",
+            phonetic: state.song_title || "",
+            phrase: "",
+            zh: state.text || "",
+            ctx: msg,
+          },
+        }).catch(() => {});
+      });
+      lyricCurr.appendChild(tBtn);
+    }
   }
 
-  // Center active line cleanly inside #dockLyrics, drifting smoothly right-to-left with progress
+  // Right-to-left ONLY smooth glide synced to song progress (never slide left-to-right on line jump!)
   const start = state.line_start_ms || 0;
   const end = Math.max(start + 800, state.line_end_ms || start + 4000);
   const frac = Math.max(0, Math.min(1, ((state.pos_ms || 0) - start) / (end - start)));
@@ -180,12 +215,20 @@ function renderSlidingLyrics(state) {
   const baseShift = vpW / 2 - currCenter;
   const progressDrift = (0.5 - frac) * Math.min(84, vpW * 0.16);
   const tx = baseShift + progressDrift;
-  lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
+
+  if (isNewLine) {
+    lyricTrack.style.transition = "none";
+    lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
+    void lyricTrack.offsetWidth;
+    lyricTrack.style.transition = "transform 0.22s linear";
+  } else {
+    lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
+  }
 }
 
 function updateEdge(next) {
   edge = next;
-  if (edge && !timer) timer = window.setInterval(refresh, 110);
+  if (edge && !timer) timer = window.setInterval(refresh, 220);
   if (!edge && timer) {
     window.clearInterval(timer);
     timer = undefined;
@@ -197,8 +240,8 @@ function updateButtons() {
   edgeControl.innerHTML = edge === "bottom" ? SVG_UP : SVG_DOWN;
   edgeControl.title = edge === "bottom" ? "停靠到顶部" : "停靠到底部";
   edgeControl.setAttribute("aria-label", edgeControl.title);
-  play.disabled = edgeControl.disabled = !edge || changing;
-  expand.disabled = changing;
+  play.disabled = edgeControl.disabled = !edge;
+  expand.disabled = false;
 }
 
 async function refresh() {
@@ -226,44 +269,29 @@ async function refresh() {
     // Keep last displayed state
   } finally {
     reading = false;
-    if (requestRevision !== revision && edge) void refresh();
   }
 }
 
-async function act(command, args) {
-  if (changing) return;
-  changing = true;
-  updateButtons();
+function act(command, args) {
   notice.hidden = true;
-  try {
-    await invoke(command, args);
-    await refresh();
-  } catch (error) {
-    notice.textContent = typeof error === "string" ? error : "操作失败，请重试。";
-    notice.hidden = false;
-  } finally {
-    changing = false;
-    updateButtons();
-  }
+  invoke(command, args)
+    .then(() => void refresh())
+    .catch((error) => {
+      notice.textContent = typeof error === "string" ? error : "操作失败，请重试。";
+      notice.hidden = false;
+    });
 }
 
-singoBtn.addEventListener("click", () => invoke("open_chat_tab"));
-explainBtn.addEventListener("click", async (e) => {
+singoBtn.addEventListener("click", (e) => {
   e.stopPropagation();
-  const rect = explainBtn.getBoundingClientRect();
-  const msg = await invoke("explain_current_lyric").catch(() => "当前没有可讲解的歌词。");
-  await invoke("show_dock_tip", {
-    clientX: rect.left,
-    payload: {
-      word: "💡 整句理解",
-      phonetic: currentState?.song_title || "",
-      phrase: "",
-      zh: currentState?.text || "",
-      ctx: msg,
-    },
-  }).catch(() => {});
+  const r = singoBtn.getBoundingClientRect();
+  invoke("open_chat_tab", { anchorX: r.left + r.width / 2 });
 });
-moreBtn.addEventListener("click", () => invoke("open_settings_tab"));
+moreBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const r = moreBtn.getBoundingClientRect();
+  invoke("open_settings_tab", { anchorX: r.left + r.width / 2 });
+});
 play.addEventListener("click", () => act("toggle_play"));
 prevLineBtn.addEventListener("click", () => act("prev_line"));
 nextLineBtn.addEventListener("click", () => act("next_line"));
@@ -300,15 +328,16 @@ dockScrub.addEventListener("input", () => {
     dockCurTime.textContent = fmtSec((Number(dockScrub.value) / 1000) * currentState.len_ms);
   }
 });
-dockScrub.addEventListener("change", async () => {
+dockScrub.addEventListener("change", () => {
   scrubbing = false;
   const len = currentState?.len_ms || 1;
-  await act("seek_ms", { ms: Math.round((Number(dockScrub.value) / 1000) * len) });
+  act("seek_ms", { ms: Math.round((Number(dockScrub.value) / 1000) * len) });
 });
 
 edgeControl.addEventListener("click", () => act("set_lyric_dock", { edge: edge === "bottom" ? "top" : "bottom" }));
 expand.addEventListener("click", () => act("set_lyric_dock", { edge: null }));
 
+listen("state-changed", () => void refresh());
 listen("lyric-dock-mode", ({ payload }) => {
   revision++;
   updateEdge(payload);

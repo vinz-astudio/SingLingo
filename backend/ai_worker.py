@@ -461,6 +461,16 @@ def parse_chat_output(reply, allow_tools):
     return {"ok": bool(reply), "reply": reply, "tools_enabled": allow_tools}
 
 
+def handle_sentence(req: dict) -> dict:
+    prev_l = req.get("prev", "")
+    curr_l = req.get("curr", "")
+    next_l = req.get("next", "")
+    sys_p = "你是英语歌词助教 Singo。请结合上下文歌词，用简练中文给出当前句的准确翻译，并用1句话点明它在前后句语境中的含义或语气。"
+    usr_p = f"上句：{prev_l or '(无)'}\n当前句：{curr_l}\n下句：{next_l or '(无)'}\n请给出整句翻译与上下文理解："
+    reply = generate_reply(sys_p, usr_p, max_new_tokens=130)
+    return {"ok": bool(reply), "reply": reply}
+
+
 def handle_verify_vocals(req: dict) -> dict:
     line = req.get("line", "")
     sys_p = "判断英文歌词中哪些词纯属拟声词或无实义哼唱词（如 ooh, la, na, yeah, whoa）。只返回逗号分隔的英文单词，没有则返回 NONE。"
@@ -488,6 +498,8 @@ def main():
                 res = explain_guided(req)
             elif cmd == "hover":
                 res = handle_hover(req)
+            elif cmd == "sentence":
+                res = handle_sentence(req)
             elif cmd == "chat":
                 ready = capability() == "conversation" if PROVIDER else installed_model(MODEL_DIR)
                 res = handle_chat(req) if ready else {"ok": False, "error": "model unavailable"}
