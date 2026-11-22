@@ -381,59 +381,16 @@ function renderSlidingLyrics(state) {
     }
   }
 
-  // Continuous speed-matched horizontal glide: at frac=0 curr starts at anchorX, at frac=1 next reaches anchorX (seamless handoff, zero jump!)
-  const start = state.line_start_ms || 0;
-  const end = Math.max(start + 800, state.line_end_ms || start + 4000);
-  const pos = state.pos_ms || 0;
-  const vpW = viewport.clientWidth || 360;
-  const anchorX = vpW * 0.36;
-  const startTx = anchorX - lyricCurr.offsetLeft;
-  const endTx = (state.next_text || "").trim()
-    ? anchorX - lyricNext.offsetLeft
-    : startTx - Math.max(lyricCurr.offsetWidth, 120);
-
-  dockGlide = {
-    start,
-    end,
-    startTx,
-    endTx,
-    basePos: pos,
-    baseAt: performance.now(),
-    speed: Number(state.playback_speed || 1.0),
-    playing: !!state.is_playing,
-  };
-  applyDockGlideAt(pos);
-  ensureDockGlideLoop();
-}
-
-let dockGlide = null;
-let dockGlideRaf = 0;
-let lastGlideFrameAt = 0;
-
-function applyDockGlideAt(posMs) {
-  if (!dockGlide) return;
-  const { start, end, startTx, endTx } = dockGlide;
-  const frac = posMs <= start ? 0 : Math.max(0, Math.min(1, (posMs - start) / (end - start)));
-  const tx = startTx + (endTx - startTx) * frac;
-  lyricTrack.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
-}
-
-function stepDockGlide(ts) {
-  dockGlideRaf = 0;
-  if (!dockGlide || !dockGlide.playing || barDragging || document.hidden) return;
-  if (ts - lastGlideFrameAt >= 33) {
-    lastGlideFrameAt = ts;
-    const interpPos = dockGlide.basePos + (ts - dockGlide.baseAt) * dockGlide.speed;
-    applyDockGlideAt(interpPos);
-  }
-  dockGlideRaf = requestAnimationFrame(stepDockGlide);
-}
-
-function ensureDockGlideLoop() {
-  if (dockGlide?.playing && !barDragging && !document.hidden && !dockGlideRaf) {
-    dockGlideRaf = requestAnimationFrame(stepDockGlide);
+  // Subtitle-style static centering: active line centered with prev/next ghosts on left/right; only slides during user drag
+  if (isNewLine || viewport.clientWidth !== lastDockVpW) {
+    lastDockVpW = viewport.clientWidth || 360;
+    const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
+    const tx = lastDockVpW / 2 - currCenter;
+    lyricTrack.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
   }
 }
+
+let lastDockVpW = 0;
 
 function updateEdge(next) {
   edge = next;
