@@ -1042,6 +1042,13 @@ fn open_settings_tab(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn open_chat_tab(app: tauri::AppHandle) {
+    if let Some(card) = app.get_webview_window("lyrics") {
+        if card.is_visible().unwrap_or(false) {
+            let _ = card.set_focus();
+            let _ = app.emit("toggle-chat-from-bot", ());
+            return;
+        }
+    }
     open_card_near_dock(&app, "switch-card-tab", "chat");
 }
 

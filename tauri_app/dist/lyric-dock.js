@@ -2,15 +2,16 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const singoBtn = document.getElementById("dockSingo");
+const explainBtn = document.getElementById("dockExplain");
 const play = document.getElementById("dockPlay");
 const prevLineBtn = document.getElementById("dockPrevLine");
 const nextLineBtn = document.getElementById("dockNextLine");
 const nextSongBtn = document.getElementById("dockNextSong");
 const loopBtn = document.getElementById("dockLoop");
+const volBtn = document.getElementById("dockVolBtn");
+const volBox = document.getElementById("dockVolBox");
 const volSlider = document.getElementById("dockVol");
-const settingsBtn = document.getElementById("dockSettings");
 const moreBtn = document.getElementById("dockMore");
-const toolsGroup = document.getElementById("dockTools");
 const edgeControl = document.getElementById("dockEdge");
 const expand = document.getElementById("dockExpand");
 const viewport = document.getElementById("dockLyrics");
@@ -27,6 +28,25 @@ const SVG_PLAY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" st
 const SVG_PAUSE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
 const SVG_UP = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>`;
 const SVG_DOWN = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+
+const LOOP_ICONS = {
+  list: {
+    tip: "列表循环（点击切换）",
+    svg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>`,
+  },
+  shuffle: {
+    tip: "随机播放（点击切换）",
+    svg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>`,
+  },
+  single: {
+    tip: "单曲循环（点击切换）",
+    svg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path><text x="10.2" y="15" font-size="8" fill="currentColor" stroke="none" font-weight="700">1</text></svg>`,
+  },
+  sentence: {
+    tip: "单句循环（点击切换）",
+    svg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M9 10h6"></path></svg>`,
+  },
+};
 
 let edge = null;
 let timer;
@@ -45,13 +65,15 @@ function fmtSec(ms) {
 }
 
 function updateLoopBtn(mode) {
-  const m = mode || "list";
+  const m = LOOP_ICONS[mode] ? mode : "list";
   loopBtn.dataset.mode = m;
-  loopBtn.textContent =
-    m === "shuffle" ? "随机" :
-    m === "single" ? "单曲" :
-    m === "sentence" ? "单句" : "列表";
+  loopBtn.innerHTML = LOOP_ICONS[m].svg;
+  loopBtn.title = LOOP_ICONS[m].tip;
+  loopBtn.classList.toggle("active", m !== "list");
 }
+
+let currentAiMode = "essential";
+invoke("get_settings").then((s) => { if (s?.ai_mode) currentAiMode = s.ai_mode; }).catch(() => {});
 
 function attachDockWordHover(span, tok, tokIdx, state) {
   span.addEventListener("mouseenter", (e) => {
@@ -72,6 +94,11 @@ function attachDockWordHover(span, tok, tokIdx, state) {
         grammarFocus: state.grammar_focus || "",
       }).catch(() => null);
       if (!res) return;
+      const baseCtx =
+        res.context_note ||
+        (currentAiMode === "always"
+          ? "🤖 Singo 正在按当前歌词句意解析…"
+          : "⚡ 按需轻量：词典与短语速查");
       await invoke("show_dock_tip", {
         clientX,
         payload: {
@@ -79,14 +106,36 @@ function attachDockWordHover(span, tok, tokIdx, state) {
           phonetic: res.phonetic || tok.phonetic || "",
           phrase: res.phrase_match || "",
           zh: res.zh_explain || "",
-          ctx: res.context_note || "按需轻量：词典与短语速查",
+          ctx: baseCtx,
         },
       }).catch(() => {});
+
+      if (currentAiMode === "always" && tok.kind !== "onomatopoeia" && state.text) {
+        const hoverKey = `${tok.text}|${state.text}`;
+        span.dataset.activeHover = hoverKey;
+        invoke("lookup_word_ai", { word: tok.text, lineText: state.text })
+          .then((aiNote) => {
+            if (aiNote && span.dataset.activeHover === hoverKey) {
+              invoke("show_dock_tip", {
+                clientX,
+                payload: {
+                  word: tok.text,
+                  phonetic: res.phonetic || tok.phonetic || "",
+                  phrase: res.phrase_match || "",
+                  zh: res.zh_explain || "",
+                  ctx: `🤖 Singo 按当前歌词句意判断：${aiNote}`,
+                },
+              }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     }, 200);
   });
 
   span.addEventListener("mouseleave", async () => {
     clearTimeout(hoverTimer);
+    delete span.dataset.activeHover;
     await invoke("hide_dock_tip").catch(() => {});
     if (pausedByHover) {
       pausedByHover = false;
@@ -122,17 +171,15 @@ function renderSlidingLyrics(state) {
     }
   }
 
-  // Right-to-left progress-synced horizontal glide
+  // Center active line cleanly inside #dockLyrics, drifting smoothly right-to-left with progress
   const start = state.line_start_ms || 0;
   const end = Math.max(start + 800, state.line_end_ms || start + 4000);
   const frac = Math.max(0, Math.min(1, ((state.pos_ms || 0) - start) / (end - start)));
   const vpW = viewport.clientWidth || 360;
-  const trackW = lyricTrack.scrollWidth || vpW;
   const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
   const baseShift = vpW / 2 - currCenter;
-  const progressDrift = (0.5 - frac) * Math.min(140, vpW * 0.28);
-  const maxLeft = Math.min(0, vpW - trackW - 12);
-  const tx = Math.max(maxLeft, Math.min(24, baseShift + progressDrift));
+  const progressDrift = (0.5 - frac) * Math.min(84, vpW * 0.16);
+  const tx = baseShift + progressDrift;
   lyricTrack.style.transform = `translateX(${tx.toFixed(1)}px)`;
 }
 
@@ -148,7 +195,7 @@ function updateEdge(next) {
 
 function updateButtons() {
   edgeControl.innerHTML = edge === "bottom" ? SVG_UP : SVG_DOWN;
-  edgeControl.title = edge === "bottom" ? "移到顶部" : "移到底部";
+  edgeControl.title = edge === "bottom" ? "停靠到顶部" : "停靠到底部";
   edgeControl.setAttribute("aria-label", edgeControl.title);
   play.disabled = edgeControl.disabled = !edge || changing;
   expand.disabled = changing;
@@ -201,7 +248,22 @@ async function act(command, args) {
 }
 
 singoBtn.addEventListener("click", () => invoke("open_chat_tab"));
-settingsBtn.addEventListener("click", () => invoke("open_settings_tab"));
+explainBtn.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const rect = explainBtn.getBoundingClientRect();
+  const msg = await invoke("explain_current_lyric").catch(() => "当前没有可讲解的歌词。");
+  await invoke("show_dock_tip", {
+    clientX: rect.left,
+    payload: {
+      word: "💡 整句理解",
+      phonetic: currentState?.song_title || "",
+      phrase: "",
+      zh: currentState?.text || "",
+      ctx: msg,
+    },
+  }).catch(() => {});
+});
+moreBtn.addEventListener("click", () => invoke("open_settings_tab"));
 play.addEventListener("click", () => act("toggle_play"));
 prevLineBtn.addEventListener("click", () => act("prev_line"));
 nextLineBtn.addEventListener("click", () => act("next_line"));
@@ -214,14 +276,22 @@ loopBtn.addEventListener("click", () => {
   act("set_loop_mode", { mode: next });
 });
 
-volSlider.addEventListener("input", () => {
-  invoke("set_volume", { vol: Number(volSlider.value) });
+volBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  volBox.hidden = !volBox.hidden;
+  volBtn.classList.toggle("active", !volBox.hidden);
+});
+volBox.addEventListener("click", (e) => e.stopPropagation());
+window.addEventListener("click", () => {
+  if (!volBox.hidden) {
+    volBox.hidden = true;
+    volBtn.classList.remove("active");
+  }
+  invoke("hide_dock_tip").catch(() => {});
 });
 
-moreBtn.addEventListener("click", () => {
-  const show = toolsGroup.hidden;
-  toolsGroup.hidden = !show;
-  moreBtn.classList.toggle("active", show);
+volSlider.addEventListener("input", () => {
+  invoke("set_volume", { vol: Number(volSlider.value) });
 });
 
 dockScrub.addEventListener("mousedown", () => { scrubbing = true; });

@@ -118,27 +118,23 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   cursor: pointer;
 }
 
-.ctrl-group,
-.tools-group,
-.tail-group {
+.ctrl-group {
   display: flex;
   align-items: center;
   gap: 5px;
   flex: none;
 }
-.tools-group[hidden] { display: none; }
+.vol-box[hidden] { display: none; }
 
 .vol-box {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  background: rgba(30, 41, 59, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(165, 180, 252, 0.35);
   border-radius: 999px;
   padding: 2px 8px;
 }
-.vol-box input { width: 58px; accent-color: #818cf8; cursor: pointer; }
+.vol-box input { width: 64px; accent-color: #818cf8; cursor: pointer; }
 
 .notice {
   flex: 0 1 auto;

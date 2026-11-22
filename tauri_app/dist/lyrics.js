@@ -616,6 +616,14 @@ listen("switch-card-tab", (e) => {
   setTab(e.payload === "chat" ? "chat" : "lyrics");
 });
 
+listen("toggle-chat-from-bot", () => {
+  if (activeTab === "chat") {
+    invoke("hide_current_window").catch(() => {});
+  } else {
+    setTab("chat");
+  }
+});
+
 function fmtSec(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
