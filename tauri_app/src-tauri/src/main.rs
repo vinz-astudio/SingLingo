@@ -508,6 +508,7 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
     st.sync_playback();
     let (song_title, grammar_focus, text, prev_text, next_text, tokens, line_start_ms, line_end_ms) =
         if let Some(song) = st.current_song() {
+            let offset_ms = st.lyric_offset(song);
             let lines = &song.analysis.lines;
             let cur = lines.get(st.active_line_idx);
             let txt = cur
@@ -526,10 +527,10 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
                 .map(|l| l.raw_text.clone())
                 .unwrap_or_default();
             let toks = cur.map(|l| l.tokens.clone()).unwrap_or_default();
-            let start_ms = cur.map(|l| (l.time * 1000.0) as u64).unwrap_or(0);
+            let start_ms = cur.map(|l| lyric_time_ms(l.time, offset_ms)).unwrap_or(0);
             let end_ms = lines
                 .get(st.active_line_idx + 1)
-                .map(|l| (l.time * 1000.0) as u64)
+                .map(|l| lyric_time_ms(l.time, offset_ms))
                 .unwrap_or(start_ms + 5000);
             (
                 song.title.clone(),
@@ -796,6 +797,83 @@ fn next_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
+}
+
+fn detect_leading_silence_ms(mp3_path: &Path) -> Option<i32> {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-i",
+            &mp3_path.to_string_lossy(),
+            "-t",
+            "20",
+            "-af",
+            "silencedetect=noise=-36dB:d=0.35",
+            "-f",
+            "null",
+            "-",
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stderr.lines() {
+        if let Some(rest) = line.split("silence_end:").nth(1) {
+            if let Some(num) = rest.trim().split_whitespace().next() {
+                if let Ok(sec) = num.parse::<f64>() {
+                    return Some((sec * 1000.0).round() as i32);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let (target_id, mp3_path, first_lyric_ms, title) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let song = match &song_id {
+                Some(id) => st.songs.iter().find(|s| &s.id == id),
+                None => st.current_song(),
+            }
+            .ok_or_else(|| "当前没有可校准的歌曲。".to_string())?;
+            let mp3 = song
+                .mp3_path(&st.media_dir)
+                .ok_or_else(|| "未找到该歌曲的本地音频文件。".to_string())?;
+            let first_ms = song
+                .analysis
+                .lines
+                .first()
+                .map(|l| (l.time * 1000.0).round() as i32)
+                .unwrap_or(0);
+            (song.id.clone(), mp3, first_ms, song.title.clone())
+        };
+        let Some(silence_end_ms) = detect_leading_silence_ms(&mp3_path) else {
+            return Ok(format!("《{}》未检测到明显前奏静音，已保持当前时间轴。", title));
+        };
+        if silence_end_ms <= 500 || first_lyric_ms >= silence_end_ms {
+            return Ok(format!("《{}》时间轴已正常对齐（无需偏移）。", title));
+        }
+        let offset = (silence_end_ms - first_lyric_ms).clamp(-15_000, 15_000);
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut settings = st.settings.clone();
+        settings.lyric_offsets_ms.insert(target_id, offset);
+        settings.try_save(&st.media_dir)?;
+        st.settings = settings;
+        let snap = st.snapshot(is_lyrics_visible(&app));
+        drop(st);
+        let _ = app.emit("state-changed", snap);
+        Ok(format!(
+            "已自动将《{}》歌词延后 {:.2} 秒以对齐音频前奏。",
+            title,
+            offset as f64 / 1000.0
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2692,8 +2770,16 @@ fn parse_lrc_lines(lrc_text: &str) -> Vec<(f64, String)> {
             break;
         }
         if !stamps.is_empty() && !rest.is_empty() {
-            for t in stamps {
-                out.push((t, rest.to_string()));
+            let low = rest.to_lowercase();
+            let is_meta = low.starts_with("作词")
+                || low.starts_with("作曲")
+                || low.starts_with("编曲")
+                || low.starts_with("lyrics by")
+                || low.starts_with("produced by");
+            if !is_meta {
+                for t in stamps {
+                    out.push((t, rest.to_string()));
+                }
             }
         }
     }
@@ -3187,6 +3273,7 @@ fn main() {
             seek_ms,
             seek_line,
             adjust_lyric_timing,
+            auto_sync_lyric_timing,
             prev_line,
             next_line,
             prev_song,

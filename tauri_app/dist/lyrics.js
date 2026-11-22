@@ -79,6 +79,7 @@ const lyricDetailTitle = document.getElementById("lyricDetailTitle");
 const lyricDetailText = document.getElementById("lyricDetailText");
 const lyricTimingHint = document.getElementById("lyricTimingHint");
 const lyricTimingStatus = document.getElementById("lyricTimingStatus");
+const lyricTimingAuto = document.getElementById("lyricTimingAuto");
 const timingActions = [
   [document.getElementById("lyricTimingEarlier"), -250],
   [document.getElementById("lyricTimingLater"), 250],
@@ -717,6 +718,19 @@ document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
     persistSettings();
   });
 });
+if (lyricTimingAuto) {
+  lyricTimingAuto.addEventListener("click", async () => {
+    const song = songs[state.song_idx];
+    if (!song || !state.lyrics_timed) return;
+    lyricTimingStatus.textContent = "正在分析音频前奏并自动校准…";
+    try {
+      const msg = await invoke("auto_sync_lyric_timing", { songId: song.id });
+      lyricTimingStatus.textContent = msg;
+    } catch (e) {
+      lyricTimingStatus.textContent = String(e || "自动校准失败");
+    }
+  });
+}
 
 if (btnCancelAiDownload) {
   btnCancelAiDownload.addEventListener("click", () => {
@@ -1367,6 +1381,7 @@ function updateLyricTimingControls(s, song) {
     button.disabled = !canAdjust || (step === 0 && offset === 0)
       || (step < 0 && offset <= -30_000) || (step > 0 && offset >= 30_000);
   }
+  if (lyricTimingAuto) lyricTimingAuto.disabled = !canAdjust;
 }
 
 for (const [button, stepMs] of timingActions) {

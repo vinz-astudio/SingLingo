@@ -305,10 +305,11 @@ function renderSlidingLyrics(state) {
     }
   }
 
-  // Right-to-left ONLY smooth glide synced to song progress (never slide left-to-right on line jump!)
+  // Right-to-left ONLY smooth glide synced to song progress (stay centered during intro before line_start_ms)
   const start = state.line_start_ms || 0;
   const end = Math.max(start + 800, state.line_end_ms || start + 4000);
-  const frac = Math.max(0, Math.min(1, ((state.pos_ms || 0) - start) / (end - start)));
+  const pos = state.pos_ms || 0;
+  const frac = pos < start ? 0.5 : Math.max(0, Math.min(1, (pos - start) / (end - start)));
   const vpW = viewport.clientWidth || 360;
   const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
   const baseShift = vpW / 2 - currCenter;
