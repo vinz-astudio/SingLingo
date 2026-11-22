@@ -87,6 +87,48 @@ let hideDockTipTimer = null;
 let hoverSeq = 0;
 let pausedByHover = false;
 let currentAiMode = "essential";
+let cachedSongIdx = null;
+let cachedSongLines = [];
+
+function ensureSongLinesCached(songIdx) {
+  if (songIdx === null || songIdx === undefined || songIdx === cachedSongIdx) return;
+  cachedSongIdx = songIdx;
+  invoke("get_songs")
+    .then((list) => {
+      if (cachedSongIdx === songIdx && Array.isArray(list) && list[songIdx]) {
+        cachedSongLines = list[songIdx].analysis?.lines || [];
+      }
+    })
+    .catch(() => {});
+}
+
+function renderDragPreview(targetMs) {
+  if (!cachedSongLines.length) return;
+  let idx = 0;
+  for (let i = 0; i < cachedSongLines.length; i++) {
+    if ((cachedSongLines[i].time || 0) * 1000 <= targetMs) idx = i;
+    else break;
+  }
+  const prevTxt = idx > 0 ? cachedSongLines[idx - 1].raw_text || "" : "";
+  const currLine = cachedSongLines[idx];
+  const nextTxt = idx + 1 < cachedSongLines.length ? cachedSongLines[idx + 1].raw_text || "" : "";
+  const previewKey = `drag|${idx}`;
+  if (renderedLineKey !== previewKey) {
+    renderedLineKey = previewKey;
+    lyricPrev.textContent = prevTxt;
+    lyricCurr.textContent = currLine?.raw_text || "";
+    lyricNext.textContent = nextTxt;
+  }
+  const start = (currLine?.time || 0) * 1000;
+  const nextT = idx + 1 < cachedSongLines.length ? (cachedSongLines[idx + 1].time || 0) * 1000 : start + 4000;
+  const end = Math.max(start + 800, nextT);
+  const frac = Math.max(0, Math.min(1, (targetMs - start) / (end - start)));
+  const vpW = viewport.clientWidth || 360;
+  const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
+  const baseShift = vpW / 2 - currCenter;
+  const progressDrift = (0.5 - frac) * Math.min(84, vpW * 0.16);
+  lyricTrack.style.transform = `translate3d(${(baseShift + progressDrift).toFixed(1)}px, 0, 0)`;
+}
 
 function scheduleDockTipHide() {
   clearTimeout(hideDockTipTimer);
@@ -118,12 +160,13 @@ function updateLoopBtn(mode) {
 
 function attachDockWordHover(span, tok, tokIdx, state) {
   span.addEventListener("mouseenter", (e) => {
+    if (barDragStartX !== null || barDragging) return;
     clearTimeout(hoverTimer);
     clearTimeout(hideDockTipTimer);
     const mySeq = ++hoverSeq;
     const clientX = e.clientX;
     hoverTimer = setTimeout(async () => {
-      if (mySeq !== hoverSeq) return;
+      if (mySeq !== hoverSeq || barDragStartX !== null || barDragging) return;
       const didPause = await invoke("pause_for_hover").catch(() => false);
       if (mySeq !== hoverSeq) return;
       if (didPause) pausedByHover = true;
@@ -318,7 +361,8 @@ async function refresh() {
     if (!scrubbing && state.len_ms > 0) {
       dockScrub.value = Math.round((state.pos_ms / state.len_ms) * 1000);
     }
-    renderSlidingLyrics(state);
+    ensureSongLinesCached(state.song_idx);
+    if (!barDragging) renderSlidingLyrics(state);
   } catch {
     // Keep last displayed state
   } finally {
@@ -437,21 +481,30 @@ window.addEventListener("mousemove", (e) => {
   if (!barDragging && Math.abs(dx) > 8) {
     barDragging = true;
     scrubbing = true;
+    clearTimeout(hoverTimer);
+    hoverSeq++;
+    document.body.classList.add("bar-dragging");
+    viewport.classList.add("dragging");
+    window.getSelection()?.removeAllRanges();
   }
   if (barDragging && currentState?.len_ms) {
     const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
     const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
     dockCurTime.textContent = fmtSec(targetMs);
     dockScrub.value = Math.round((targetMs / currentState.len_ms) * 1000);
+    renderDragPreview(targetMs);
   }
 });
 window.addEventListener("mouseup", (e) => {
   if (barDragStartX === null) return;
+  document.body.classList.remove("bar-dragging");
+  viewport.classList.remove("dragging");
   if (barDragging && currentState?.len_ms) {
     const dx = e.clientX - barDragStartX;
     const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
     const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
     scrubbing = false;
+    renderedLineKey = "";
     act("seek_ms", { ms: targetMs });
   }
   barDragStartX = null;
@@ -459,6 +512,8 @@ window.addEventListener("mouseup", (e) => {
   scrubbing = false;
 });
 window.addEventListener("blur", () => {
+  document.body.classList.remove("bar-dragging");
+  viewport.classList.remove("dragging");
   scrubbing = false;
   barDragStartX = null;
   barDragging = false;

@@ -132,10 +132,16 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   cursor: pointer;
   border-radius: 4px;
   padding: 0 2px;
+  user-select: none;
   transition: background 0.15s, color 0.15s;
 }
 .dock-tok.hi { color: #c7d2fe; font-weight: 700; }
-.dock-tok:hover { background: rgba(139, 92, 246, 0.5); color: #fff; }
+body:not(.bar-dragging) .dock-tok:hover { background: rgba(139, 92, 246, 0.5); color: #fff; }
+body.bar-dragging, body.bar-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+.lyrics.dragging .lyric-track { transition: none; }
 .dock-punct { color: #94a3b8; margin-left: -2px; }
 .dock-line-trans {
   height: 18px;
@@ -161,8 +167,9 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   accent-color: #818cf8;
   cursor: pointer;
 }
-.lyrics { cursor: grab; }
+.lyrics { cursor: grab; user-select: none; }
 .lyrics:active { cursor: grabbing; }
+.lyric-track, .lyric { user-select: none; }
 
 .ctrl-group {
   display: flex;

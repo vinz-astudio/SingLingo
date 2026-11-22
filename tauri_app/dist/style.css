@@ -688,6 +688,7 @@ html, body {
   font-size: var(--card-font-size, 14px);
   line-height: 1.5;
   cursor: pointer;
+  user-select: none;
   transition: background 0.2s ease;
 }
 .lyric-line:hover { background: rgba(51, 65, 85, 0.35); }
@@ -1096,6 +1097,12 @@ html, body {
 }
 .lyric-detail-text {
   font-size: calc(var(--card-font-size, 14px) - 1px);
+  cursor: text;
+  user-select: text;
+}
+.chat-msgs, .word-tooltip {
+  cursor: text;
+  user-select: text;
 }
 .tip-zh { font-size: var(--tip-font-size, 13px); }
 .tip-context, .tip-en, .tip-phrase {
