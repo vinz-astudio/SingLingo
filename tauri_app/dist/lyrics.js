@@ -920,13 +920,89 @@ if (btnTipFontInc) {
 listen("font-size-updated", (e) => {
   if (e?.payload) applyFontSizesToUi(e.payload.dock_font_size, e.payload.card_font_size, e.payload.tip_font_size);
 });
+const btnFetchModels = document.getElementById("btnFetchModels");
+const apiModelSelect = document.getElementById("apiModelSelect");
+
+async function runApiModelDiscovery() {
+  const key = apiKey?.value?.trim();
+  if (!key) {
+    if (apiTestHint) apiTestHint.textContent = "请先粘贴 API Key。";
+    return false;
+  }
+  if (apiTestHint) apiTestHint.textContent = "正在自动识别服务商并拉取模型列表…";
+  try {
+    const res = await invoke("discover_api_models", {
+      apiKey: key,
+      apiBaseUrl: apiBaseUrl?.value?.trim() || null,
+    });
+    if (apiBaseUrl && res.base_url) apiBaseUrl.value = res.base_url;
+    if (apiModelSelect && Array.isArray(res.models) && res.models.length > 0) {
+      apiModelSelect.innerHTML = "";
+      res.models.forEach((m) => {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = m;
+        apiModelSelect.appendChild(opt);
+      });
+      const customOpt = document.createElement("option");
+      customOpt.value = "__custom__";
+      customOpt.textContent = "手动输入模型名…";
+      apiModelSelect.appendChild(customOpt);
+
+      const chosen = (apiModel?.value?.trim() && res.models.includes(apiModel.value.trim()))
+        ? apiModel.value.trim()
+        : res.selected_model;
+      apiModelSelect.value = chosen;
+      apiModelSelect.hidden = false;
+      if (apiModel) {
+        apiModel.value = chosen;
+        apiModel.hidden = true;
+      }
+    }
+    await persistSettings();
+    if (apiTestHint) {
+      apiTestHint.textContent = `已识别 ${res.provider_name}，拉取到 ${res.models.length} 个模型（当前：${res.selected_model}）`;
+    }
+    return true;
+  } catch (e) {
+    if (apiTestHint) apiTestHint.textContent = String(e || "未能自动拉取模型，请检查 Key 或补充中转站地址。");
+    return false;
+  }
+}
+
+if (apiModelSelect) {
+  apiModelSelect.addEventListener("change", () => {
+    if (apiModelSelect.value === "__custom__") {
+      apiModelSelect.hidden = true;
+      if (apiModel) {
+        apiModel.hidden = false;
+        apiModel.focus();
+      }
+    } else if (apiModel) {
+      apiModel.value = apiModelSelect.value;
+      persistSettings();
+    }
+  });
+}
 if (chkAutoLaunch) chkAutoLaunch.addEventListener("change", persistSettings);
-[apiBaseUrl, apiModel, apiKey].forEach((el) => {
+if (apiKey) {
+  apiKey.addEventListener("change", async () => {
+    await persistSettings();
+    if (apiKey.value.trim() && (!apiBaseUrl?.value?.trim() || !apiModel?.value?.trim())) {
+      await runApiModelDiscovery();
+    }
+  });
+}
+[apiBaseUrl, apiModel].forEach((el) => {
   if (el) el.addEventListener("change", persistSettings);
 });
+if (btnFetchModels) btnFetchModels.addEventListener("click", runApiModelDiscovery);
 if (btnTestApi) {
   btnTestApi.addEventListener("click", async () => {
     await persistSettings();
+    if (apiKey?.value?.trim() && (!apiBaseUrl?.value?.trim() || !apiModel?.value?.trim())) {
+      await runApiModelDiscovery();
+    }
     if (apiTestHint) apiTestHint.textContent = "正在测试 API 连接…";
     const msg = await invoke("test_api_connection").catch(() => "连接测试失败");
     if (apiTestHint) apiTestHint.textContent = msg;

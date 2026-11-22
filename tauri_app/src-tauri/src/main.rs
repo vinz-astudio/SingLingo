@@ -2616,11 +2616,127 @@ fn delete_vocab_word(state: State<'_, Mutex<AppState>>, lemma: String) -> bool {
     removed
 }
 
+#[derive(Clone, Serialize)]
+struct ApiDiscoveryResult {
+    base_url: String,
+    models: Vec<String>,
+    selected_model: String,
+    provider_name: String,
+}
+
+fn normalize_api_root(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/chat/completions")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn pick_preferred_model(models: &[String]) -> String {
+    let preferred = [
+        "gpt-4o-mini",
+        "gpt-4.1-mini",
+        "deepseek-chat",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "qwen-plus",
+        "qwen-turbo",
+        "moonshot-v1-8k",
+        "llama-3.3-70b-versatile",
+    ];
+    for p in preferred {
+        if let Some(found) = models.iter().find(|m| m.eq_ignore_ascii_case(p) || m.ends_with(&format!("/{p}"))) {
+            return found.clone();
+        }
+    }
+    models
+        .iter()
+        .find(|m| {
+            let low = m.to_lowercase();
+            !low.contains("embed") && !low.contains("tts") && !low.contains("whisper") && !low.contains("dall-e")
+        })
+        .or_else(|| models.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn probe_models_at(root: &str, api_key: &str) -> Option<Vec<String>> {
+    let url = format!("{}/models", root.trim_end_matches('/'));
+    let resp = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {}", api_key.trim()))
+        .set("User-Agent", "SingLingo/1.0")
+        .timeout(std::time::Duration::from_secs(5))
+        .call()
+        .ok()?;
+    let json = resp.into_json::<serde_json::Value>().ok()?;
+    let data = json.get("data").and_then(|v| v.as_array())?;
+    let mut models: Vec<String> = data
+        .iter()
+        .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        None
+    } else {
+        Some(models)
+    }
+}
+
+fn discover_api_sync(api_key: &str, api_base_url: Option<&str>) -> Result<ApiDiscoveryResult, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("请先填入 API Key。".to_string());
+    }
+    let custom = api_base_url.map(normalize_api_root).unwrap_or_default();
+    let candidates: Vec<(&str, String)> = if !custom.is_empty() {
+        vec![("自定义接口", custom)]
+    } else if key.starts_with("sk-or-v1-") {
+        vec![("OpenRouter", "https://openrouter.ai/api/v1".into())]
+    } else if key.starts_with("AIza") {
+        vec![("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai".into())]
+    } else if key.starts_with("gsk_") {
+        vec![("Groq", "https://api.groq.com/openai/v1".into())]
+    } else {
+        vec![
+            ("OpenAI", "https://api.openai.com/v1".into()),
+            ("DeepSeek", "https://api.deepseek.com/v1".into()),
+            ("Moonshot / Kimi", "https://api.moonshot.cn/v1".into()),
+            ("阿里云百炼 / Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1".into()),
+            ("SiliconFlow", "https://api.siliconflow.cn/v1".into()),
+        ]
+    };
+    for (name, root) in candidates {
+        if let Some(models) = probe_models_at(&root, key) {
+            let selected_model = pick_preferred_model(&models);
+            return Ok(ApiDiscoveryResult {
+                base_url: format!("{}/chat/completions", root.trim_end_matches('/')),
+                models,
+                selected_model,
+                provider_name: name.to_string(),
+            });
+        }
+    }
+    Err("未能自动匹配该 Key 的服务商或拉取模型列表；如果是中转站，请在下方补充 API 地址。".to_string())
+}
+
+#[tauri::command]
+async fn discover_api_models(
+    api_key: String,
+    api_base_url: Option<String>,
+) -> Result<ApiDiscoveryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || discover_api_sync(&api_key, api_base_url.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn test_api_connection(app: tauri::AppHandle) -> String {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<AppState>>();
-        let (url, model, key) = {
+        let (mut url, mut model, key) = {
             let st = state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.settings.api_base_url.clone(),
@@ -2628,8 +2744,27 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
                 st.settings.api_key.clone(),
             )
         };
-        if url.is_empty() || model.is_empty() || key.is_empty() {
-            return "请先填写 API 地址、模型名称与 API Key。".to_string();
+        if key.trim().is_empty() {
+            return "请先填写 API Key。".to_string();
+        }
+        if url.trim().is_empty() || model.trim().is_empty() {
+            match discover_api_sync(&key, (!url.trim().is_empty()).then_some(url.as_str())) {
+                Ok(found) => {
+                    if url.trim().is_empty() {
+                        url = found.base_url.clone();
+                    }
+                    if model.trim().is_empty() {
+                        model = found.selected_model.clone();
+                    }
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut saved = st.settings.clone();
+                    saved.api_base_url = url.clone();
+                    saved.api_model = model.clone();
+                    let _ = saved.try_save(&st.media_dir);
+                    st.settings = saved;
+                }
+                Err(msg) => return msg,
+            }
         }
         let ai = app.state::<Mutex<AiWorkerState>>();
         let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
@@ -2641,9 +2776,9 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
             "level": "A2"
         }));
         if resp.as_ref().is_some_and(|r| r["ok"] == true) {
-            "连接成功！API 歌词讲解已就绪。".to_string()
+            format!("连接成功！已就绪模型：{model}")
         } else {
-            "连接失败：请检查 API 地址（需完整 chat/completions 地址或 https）、模型名与密钥，以及本机 Python 环境。".to_string()
+            "连接失败：请检查 API Key、网络或中转站地址，以及本机 Python 环境。".to_string()
         }
     })
     .await
@@ -3573,6 +3708,7 @@ fn main() {
             singo_capability,
             is_offline_ai_ready,
             install_offline_ai_model,
+            discover_api_models,
             test_api_connection,
             get_env_status,
             check_app_update,

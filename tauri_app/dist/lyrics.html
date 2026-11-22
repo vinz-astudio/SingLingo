@@ -187,22 +187,24 @@
           <button id="saveProfileBtn" class="chip" type="button">保存 Profile</button>
         </div>
       </div>
-      <div class="set-section-title">API 歌词讲解配置（即时生效）</div>
+      <div class="set-section-title">API 歌词讲解配置（仅填 Key 即可自动拉取模型）</div>
       <div class="set-profile-card">
         <label class="set-font-row">
-          <span>API 地址</span>
-          <input id="apiBaseUrl" class="chat-input" type="url" placeholder="https://api.openai.com/v1/chat/completions" />
-        </label>
-        <label class="set-font-row">
-          <span>模型名称</span>
-          <input id="apiModel" class="chat-input" type="text" placeholder="例如 gpt-4o-mini / deepseek-chat" />
-        </label>
-        <label class="set-font-row">
           <span>API Key</span>
-          <input id="apiKey" class="chat-input" type="password" placeholder="sk-..." />
+          <input id="apiKey" class="chat-input" type="password" placeholder="粘贴 sk-... / AIza... / gsk_..." />
+        </label>
+        <label class="set-font-row">
+          <span>模型选择</span>
+          <select id="apiModelSelect" class="chat-input" hidden></select>
+          <input id="apiModel" class="chat-input" type="text" placeholder="自动拉取或手填（如 gpt-4o-mini）" />
+        </label>
+        <label class="set-font-row">
+          <span>API 地址（可选）</span>
+          <input id="apiBaseUrl" class="chat-input" type="url" placeholder="标准官网 Key 留空即可；仅中转站需要填写" />
         </label>
         <div class="set-profile-foot">
           <span id="apiTestHint" class="lib-hint"></span>
+          <button id="btnFetchModels" class="chip" type="button">自动拉取模型</button>
           <button id="btnTestApi" class="chip" type="button">保存并测试连接</button>
         </div>
       </div>

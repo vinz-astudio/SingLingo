@@ -52,8 +52,11 @@ def api_config():
     endpoint, model, key = (os.environ.get(name, "").strip() for name in (
         "SINGO_API_URL", "SINGO_API_MODEL", "SINGO_API_KEY",
     ))
+    if endpoint and not endpoint.rstrip("/").endswith("/chat/completions"):
+        endpoint = endpoint.rstrip("/") + "/chat/completions"
     url = urlsplit(endpoint)
-    if (url.scheme == "https" and url.hostname and not url.username and not url.password
+    local_http = url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost"}
+    if ((url.scheme == "https" or local_http) and url.hostname and not url.username and not url.password
             and not url.query and not url.fragment and model and key):
         return endpoint, model, key
     return None
