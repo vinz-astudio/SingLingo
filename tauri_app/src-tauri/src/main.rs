@@ -2,6 +2,7 @@
 
 mod audio;
 mod data;
+mod loudness;
 mod singo;
 mod window_preferences;
 
@@ -137,6 +138,9 @@ struct PlaybackState {
     loop_mode: String,
     volume: u32,
     lyrics_visible: bool,
+    lyrics_timed: bool,
+    lyric_offset_ms: i32,
+    lyric_duration_difference_s: Option<u32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -174,7 +178,12 @@ impl AppState {
         let songs = load_songs(&media_dir, &dict.oxford);
         let log = StudyLog::load(&media_dir);
         let settings = AppSettings::load(&media_dir);
-        let mut audio = WinAudio::new();
+        let mut audio = WinAudio::new(&media_dir);
+        for song in &songs {
+            if let Some(path) = song.mp3_path(&media_dir) {
+                audio.loudness.prepare(&path, false);
+            }
+        }
         audio.set_volume(settings.volume);
         let mut st = Self {
             base_dir,
@@ -242,33 +251,26 @@ impl AppState {
             return None;
         }
         let pos_ms = self.audio.position_ms();
-        let cur_sec = pos_ms as f64 / 1000.0;
-
-        if let Some(idx) = self.current_idx {
-            if let Some(song) = self.songs.get(idx) {
-                let lines = &song.analysis.lines;
-                if self.is_loop_sentence && self.active_line_idx < lines.len() {
-                    let line = &lines[self.active_line_idx];
-                    let end_t = lines
-                        .get(self.active_line_idx + 1)
-                        .map(|n| n.time)
-                        .unwrap_or(line.time + 4.0);
-                    if cur_sec >= end_t {
-                        self.audio.seek_ms((line.time * 1000.0) as u64);
+        let stopped = self.audio.is_stopped();
+        if let Some(song) = self.current_song().filter(|song| song.has_timed_lyrics()) {
+            let lines = &song.analysis.lines;
+            let offset_ms = self.lyric_offset(song);
+            let next_line_idx = line_at_position(lines, pos_ms, offset_ms);
+            if self.is_loop_sentence {
+                if let Some(line) = lines.get(self.active_line_idx) {
+                    let start = lyric_time_ms(line.time, offset_ms);
+                    let end = lines[self.active_line_idx + 1..].iter()
+                        .map(|next| lyric_time_ms(next.time, offset_ms)).find(|next| *next > start)
+                        .unwrap_or(self.audio.length_ms).min(self.audio.length_ms);
+                    if start < end && (stopped || pos_ms >= end) && self.audio.seek_ms(start) {
                         return None;
                     }
                 }
-                for (i, l) in lines.iter().enumerate() {
-                    let end_t = lines.get(i + 1).map(|n| n.time).unwrap_or(l.time + 5.0);
-                    if cur_sec >= l.time && cur_sec < end_t {
-                        self.active_line_idx = i;
-                        break;
-                    }
-                }
             }
+            self.active_line_idx = next_line_idx;
         }
 
-        if self.audio.is_stopped() {
+        if stopped {
             if self.settings.quiz_enabled {
                 if let Some(q) = self.quiz_question() {
                     if !self.songs.is_empty() {
@@ -282,6 +284,27 @@ impl AppState {
             self.next_song_inner();
         }
         None
+    }
+
+    fn current_song(&self) -> Option<&Song> {
+        self.current_idx.and_then(|idx| self.songs.get(idx))
+    }
+
+    fn lyric_offset(&self, song: &Song) -> i32 {
+        self.settings.lyric_offsets_ms.get(&song.id).copied().unwrap_or(0).clamp(-30_000, 30_000)
+    }
+
+    fn select_lyric_line(&mut self, index: usize, resume: bool) {
+        let Some(song) = self.current_song() else { return };
+        let Some(line) = song.analysis.lines.get(index) else { return };
+        let time = song.has_timed_lyrics().then(|| lyric_time_ms(line.time, self.lyric_offset(song)));
+        self.active_line_idx = index;
+        if let Some(ms) = time {
+            self.audio.seek_ms(ms);
+            if resume && !self.audio.is_playing {
+                self.audio.resume();
+            }
+        }
     }
 
     fn quiz_question(&mut self) -> Option<QuizQuestion> {
@@ -313,6 +336,12 @@ impl AppState {
     }
 
     fn snapshot(&self, lyrics_visible: bool) -> PlaybackState {
+        let song = self.current_song();
+        let lyrics_timed = song.is_some_and(Song::has_timed_lyrics);
+        let duration_difference = song.filter(|_| lyrics_timed && self.audio.length_ms > 0)
+            .and_then(|song| song.duration).filter(|duration| *duration > 0.0)
+            .map(|duration| (duration - self.audio.length_ms as f64 / 1000.0).abs().round() as u32)
+            .filter(|difference| *difference >= 5);
         PlaybackState {
             song_idx: self.current_idx,
             active_line_idx: self.active_line_idx,
@@ -323,8 +352,19 @@ impl AppState {
             loop_mode: self.loop_mode.clone(),
             volume: self.audio.volume,
             lyrics_visible,
+            lyrics_timed,
+            lyric_offset_ms: song.map_or(0, |song| self.lyric_offset(song)),
+            lyric_duration_difference_s: duration_difference,
         }
     }
+}
+
+fn lyric_time_ms(seconds: f64, offset_ms: i32) -> u64 {
+    (seconds * 1000.0 + f64::from(offset_ms)).round().max(0.0) as u64
+}
+
+fn line_at_position(lines: &[data::LyricLine], pos_ms: u64, offset_ms: i32) -> usize {
+    lines.partition_point(|line| lyric_time_ms(line.time, offset_ms) <= pos_ms).saturating_sub(1)
 }
 
 fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {
@@ -419,7 +459,9 @@ fn resume_from_hover(state: State<'_, Mutex<AppState>>) {
 fn seek_ms(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, ms: u64) -> PlaybackState {
     let mut st = state.lock().unwrap();
     st.audio.seek_ms(ms);
-    st.sync_playback();
+    if let Some(song) = st.current_song().filter(|song| song.has_timed_lyrics()) {
+        st.active_line_idx = line_at_position(&song.analysis.lines, ms, st.lyric_offset(song));
+    }
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -432,18 +474,7 @@ fn seek_line(
     line_idx: usize,
 ) -> PlaybackState {
     let mut st = state.lock().unwrap();
-    if let Some(i) = st.current_idx {
-        if let Some(song) = st.songs.get(i) {
-            if let Some(line) = song.analysis.lines.get(line_idx) {
-                let ms = (line.time * 1000.0) as u64;
-                st.active_line_idx = line_idx;
-                st.audio.seek_ms(ms);
-                if !st.audio.is_playing {
-                    st.audio.resume();
-                }
-            }
-        }
-    }
+    st.select_lyric_line(line_idx, true);
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -453,13 +484,7 @@ fn seek_line(
 fn prev_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
     let mut st = state.lock().unwrap();
     let target = st.active_line_idx.saturating_sub(1);
-    if let Some(i) = st.current_idx {
-        if let Some(line) = st.songs.get(i).and_then(|s| s.analysis.lines.get(target)) {
-            let ms = (line.time * 1000.0) as u64;
-            st.active_line_idx = target;
-            st.audio.seek_ms(ms);
-        }
-    }
+    st.select_lyric_line(target, false);
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
@@ -468,19 +493,38 @@ fn prev_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
 #[tauri::command]
 fn next_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
     let mut st = state.lock().unwrap();
-    if let Some(i) = st.current_idx {
-        if let Some(song) = st.songs.get(i) {
-            if st.active_line_idx + 1 < song.analysis.lines.len() {
-                let target = st.active_line_idx + 1;
-                let ms = (song.analysis.lines[target].time * 1000.0) as u64;
-                st.active_line_idx = target;
-                st.audio.seek_ms(ms);
-            }
-        }
-    }
+    let target = st.active_line_idx + 1;
+    st.select_lyric_line(target, false);
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     snap
+}
+
+#[tauri::command]
+fn adjust_lyric_timing(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    song_id: String,
+    step_ms: i32,
+) -> Result<PlaybackState, String> {
+    if !matches!(step_ms, -250 | 0 | 250) { return Err("Invalid timing step".into()); }
+    let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+    let song = st.current_song().filter(|song| song.id == song_id && song.has_timed_lyrics())
+        .ok_or("Current song changed or has no timing")?;
+    let offset = if step_ms == 0 { 0 } else { (st.lyric_offset(song) + step_ms).clamp(-30_000, 30_000) };
+    let line = line_at_position(&song.analysis.lines, st.audio.position_ms(), offset);
+    let mut settings = st.settings.clone();
+    if offset == 0 {
+        settings.lyric_offsets_ms.remove(&song_id);
+    } else {
+        settings.lyric_offsets_ms.insert(song_id, offset);
+    }
+    settings.try_save(&st.media_dir)?;
+    st.settings = settings;
+    st.active_line_idx = line;
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1669,6 +1713,24 @@ mod singo_tests {
         assert!(settings.study_style.is_empty());
         assert_eq!(settings.loop_mode, "list");
     }
+
+    #[test]
+    fn lyric_timing_uses_the_adjusted_boundary_and_keeps_the_last_line() {
+        let lines: Vec<data::LyricLine> = serde_json::from_str(r#"[{"time":1.0},{"time":2.25},{"time":3.0}]"#).unwrap();
+        assert_eq!(line_at_position(&lines, 2249, 0), 0);
+        assert_eq!(line_at_position(&lines, 2250, 0), 1);
+        assert_eq!(line_at_position(&lines, 2400, 250), 0);
+        assert_eq!(line_at_position(&lines, 2000, -250), 1);
+        assert_eq!(line_at_position(&lines, 20_000, 250), 2);
+    }
+
+    #[test]
+    fn plain_lyrics_never_claim_approximate_intervals_are_timed() {
+        let song: Song = serde_json::from_str(
+            r#"{"id":"plain","title":"Song","artist":"Artist","raw_lyrics":"Welcome","analysis":{"lines":[{"time":4.0}]}}"#
+        ).unwrap();
+        assert!(!song.has_timed_lyrics());
+    }
 }
 
 fn main() {
@@ -1768,6 +1830,7 @@ fn main() {
             resume_from_hover,
             seek_ms,
             seek_line,
+            adjust_lyric_timing,
             prev_line,
             next_line,
             next_song,

@@ -196,6 +196,10 @@ pub struct Song {
     #[serde(default)]
     pub audio_url: Option<String>,
     #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default, skip_serializing)]
+    raw_lyrics: Option<String>,
+    #[serde(default)]
     pub grammar_focus: String,
     #[serde(default)]
     pub grammar_note: String,
@@ -206,6 +210,17 @@ pub struct Song {
 }
 
 impl Song {
+    pub fn has_timed_lyrics(&self) -> bool {
+        !self.analysis.lines.is_empty() && self.raw_lyrics.as_deref().is_none_or(|raw| {
+            raw.lines().any(|line| {
+                line.trim_start().strip_prefix('[').and_then(|rest| rest.split_once(':'))
+                    .is_some_and(|(minutes, seconds)| !minutes.is_empty()
+                        && minutes.bytes().all(|b| b.is_ascii_digit())
+                        && seconds.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            })
+        })
+    }
+
     pub fn level_badge(&self) -> String {
         self.analysis.vocabulary.level.map_or("词汇暂未估级".into(), |level| format!("词汇参考 {level}"))
     }
@@ -228,6 +243,7 @@ pub fn load_songs(media_dir: &Path, oxford: &HashMap<String, DictEntry>) -> Vec<
     };
     let mut songs: Vec<Song> = map.into_values().collect();
     for song in &mut songs {
+        song.analysis.lines.sort_by(|a, b| a.time.total_cmp(&b.time));
         song.analysis.refresh_vocabulary(oxford);
     }
     songs.sort_by(|a, b| a.title.cmp(&b.title));
@@ -670,6 +686,8 @@ pub struct AppSettings {
     pub loop_mode: String,
     #[serde(default)]
     pub windows: crate::window_preferences::WindowPreferences,
+    #[serde(default)]
+    pub lyric_offsets_ms: BTreeMap<String, i32>,
 }
 
 fn default_loop_mode() -> String {
@@ -697,6 +715,7 @@ impl Default for AppSettings {
             study_ielts: String::new(),
             loop_mode: default_loop_mode(),
             windows: Default::default(),
+            lyric_offsets_ms: BTreeMap::new(),
         }
     }
 }

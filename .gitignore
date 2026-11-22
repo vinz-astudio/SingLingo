@@ -18,3 +18,5 @@ media/*.m4a
 media/library.json
 media/study_log.json
 media/settings.json
+media/settings.*.tmp
+media/loudness-cache.*

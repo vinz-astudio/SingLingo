@@ -63,6 +63,13 @@ const lyricVocabulary = document.getElementById("lyricVocabulary");
 const lyricDetail = document.getElementById("lyricDetail");
 const lyricDetailTitle = document.getElementById("lyricDetailTitle");
 const lyricDetailText = document.getElementById("lyricDetailText");
+const lyricTimingHint = document.getElementById("lyricTimingHint");
+const lyricTimingStatus = document.getElementById("lyricTimingStatus");
+const timingActions = [
+  [document.getElementById("lyricTimingEarlier"), -250],
+  [document.getElementById("lyricTimingLater"), 250],
+  [document.getElementById("lyricTimingReset"), 0],
+];
 let lyricDetailRevision = 0;
 let lyricDetailBusy = false;
 const aiStatus = document.getElementById("aiStatus");
@@ -781,11 +788,48 @@ function updateLyricHelpActions() {
   lyricVocabulary.disabled = !songs[state.song_idx];
 }
 
+function updateLyricTimingControls(s, song) {
+  const canAdjust = Boolean(song && s.lyrics_timed && s.len_ms > 0);
+  const offset = s.lyric_offset_ms || 0;
+  let label = song && !s.lyrics_timed
+    ? "这首歌没有同步时间轴，可以手动浏览歌词。"
+    : "播放有时间轴的歌曲后，可以校准换句时间。";
+  if (canAdjust) {
+    label = offset === 0
+      ? "正在使用原始歌词时间。歌词提前换句时，可以点「延后」。"
+      : `这首歌的歌词已${offset > 0 ? "延后" : "提前"} ${(Math.abs(offset) / 1000).toFixed(2)} 秒。`;
+    if (s.lyric_duration_difference_s) {
+      label += ` 音频和歌词来源的时长相差约 ${s.lyric_duration_difference_s} 秒，可能是不同版本。`;
+    }
+  }
+  if (lyricTimingHint.textContent !== label) lyricTimingHint.textContent = label;
+  for (const [button, step] of timingActions) {
+    button.disabled = !canAdjust || (step === 0 && offset === 0)
+      || (step < 0 && offset <= -30_000) || (step > 0 && offset >= 30_000);
+  }
+}
+
+for (const [button, stepMs] of timingActions) {
+  button.addEventListener("click", async () => {
+    const song = songs[state.song_idx];
+    if (!song || button.disabled) return;
+    lyricTimingStatus.textContent = "";
+    try {
+      const next = await invoke("adjust_lyric_timing", { songId: song.id, stepMs });
+      if (songs[state.song_idx]?.id === song.id) applyState(next);
+    } catch {
+      lyricTimingStatus.textContent = "未能保存。请确认当前歌曲后重试。";
+    }
+  });
+}
+
 function applyState(s) {
   state = s;
   updateLyricHelpActions();
   const song = s.song_idx !== null ? songs[s.song_idx] : null;
+  updateLyricTimingControls(s, song);
   if (s.song_idx !== lastRenderedSongIdx) {
+    lyricTimingStatus.textContent = "";
     closeLyricDetail();
     lastRenderedSongIdx = s.song_idx;
     lastRenderedLineIdx = -1;

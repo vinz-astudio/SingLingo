@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::loudness::Loudness;
 
 #[link(name = "winmm")]
 extern "system" {
@@ -19,6 +21,9 @@ fn to_wide(s: &str) -> Vec<u16> {
 pub struct WinAudio {
     alias: &'static str,
     loaded: bool,
+    loaded_path: Option<PathBuf>,
+    pub loudness: Loudness,
+    track_gain: f64,
     pub is_playing: bool,
     pub is_paused: bool,
     pub length_ms: u64,
@@ -27,10 +32,13 @@ pub struct WinAudio {
 }
 
 impl WinAudio {
-    pub fn new() -> Self {
+    pub fn new(media_dir: &Path) -> Self {
         Self {
             alias: "songenglish_mci",
             loaded: false,
+            loaded_path: None,
+            loudness: Loudness::new(media_dir),
+            track_gain: 1.0,
             is_playing: false,
             is_paused: false,
             length_ms: 0,
@@ -49,14 +57,9 @@ impl WinAudio {
     }
 
     pub fn load(&mut self, path: &Path) -> bool {
+        self.close();
         if !path.exists() {
             return false;
-        }
-        if self.loaded {
-            self.mci(&format!("close {}", self.alias));
-            self.loaded = false;
-            self.is_playing = false;
-            self.is_paused = false;
         }
         let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let abs_str = abs.to_string_lossy();
@@ -66,7 +69,10 @@ impl WinAudio {
             return false;
         }
         self.mci(&format!("set {} time format milliseconds", self.alias));
-        self.mci(&format!("setaudio {} volume to {}", self.alias, self.volume * 10));
+        self.track_gain = self.loudness.gain(path);
+        self.loudness.prepare(path, true);
+        self.loaded_path = Some(path.to_owned());
+        self.apply_volume();
         self.mci(&format!("set {} speed {}", self.alias, (self.speed * 1000.0) as u32));
         let (_, len_s) = self.mci(&format!("status {} length", self.alias));
         self.length_ms = len_s.trim().parse::<u64>().unwrap_or(0);
@@ -77,6 +83,12 @@ impl WinAudio {
     pub fn play(&mut self, from_ms: Option<u64>) {
         if !self.loaded {
             return;
+        }
+        if !self.is_playing && !self.is_paused {
+            if let Some(path) = &self.loaded_path {
+                self.track_gain = self.loudness.gain(path);
+                self.apply_volume();
+            }
         }
         let (err, _) = if let Some(ms) = from_ms {
             self.mci(&format!("play {} from {}", self.alias, ms))
@@ -113,23 +125,29 @@ impl WinAudio {
         }
     }
 
-    pub fn seek_ms(&mut self, ms: u64) {
+    pub fn seek_ms(&mut self, ms: u64) -> bool {
         if !self.loaded {
-            return;
+            return false;
         }
         let clamped = if self.length_ms > 0 { ms.min(self.length_ms) } else { ms };
-        if self.is_playing {
-            self.mci(&format!("play {} from {}", self.alias, clamped));
+        let (error, _) = if self.is_playing {
+            self.mci(&format!("play {} from {}", self.alias, clamped))
         } else {
-            self.mci(&format!("seek {} to {}", self.alias, clamped));
-        }
+            self.mci(&format!("seek {} to {}", self.alias, clamped))
+        };
+        error == 0
     }
 
     pub fn set_volume(&mut self, vol: u32) {
         self.volume = vol.min(100);
         if self.loaded {
-            self.mci(&format!("setaudio {} volume to {}", self.alias, self.volume * 10));
+            self.apply_volume();
         }
+    }
+
+    fn apply_volume(&self) {
+        let volume = (f64::from(self.volume * 10) * self.track_gain).round().min(1000.0) as u32;
+        self.mci(&format!("setaudio {} volume to {volume}", self.alias));
     }
 
     pub fn set_speed(&mut self, spd: f32) {
@@ -162,10 +180,12 @@ impl WinAudio {
     pub fn close(&mut self) {
         if self.loaded {
             self.mci(&format!("close {}", self.alias));
-            self.loaded = false;
-            self.is_playing = false;
-            self.is_paused = false;
         }
+        self.loaded = false;
+        self.loaded_path = None;
+        self.length_ms = 0;
+        self.is_playing = false;
+        self.is_paused = false;
     }
 }
 

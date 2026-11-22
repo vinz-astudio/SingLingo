@@ -76,6 +76,30 @@ test("lyrics preferences survive a fresh webview and fall back for invalid store
   assert.equal(fallback.element("studyTool").value, "search");
 });
 
+test("lyric timing adjustments target only the current timed track", async () => {
+  const calls = [];
+  const { element, run } = loadUi((command, args) => {
+    if (command !== "adjust_lyric_timing") return new Promise(() => {});
+    calls.push({ ...args });
+    return Promise.reject(new Error("simulated save failure"));
+  });
+  run(`songs = [{ id: "track" }];
+    state = { song_idx: 0, len_ms: 180_000, lyrics_timed: false };
+    updateLyricTimingControls(state, songs[0]);`);
+  const later = element("lyricTimingLater");
+  assert.equal(later.disabled, true);
+  await later.events.click();
+  assert.deepEqual(calls, []);
+  run(`state.lyrics_timed = true;
+    state.lyric_offset_ms = 250;
+    state.lyric_duration_difference_s = 12;
+    updateLyricTimingControls(state, songs[0]);`);
+  assert.match(element("lyricTimingHint").textContent, /延后 0\.25 秒.*相差约 12 秒/);
+  await later.events.click();
+  assert.deepEqual(calls, [{ songId: "track", stepMs: 250 }]);
+  assert.match(element("lyricTimingStatus").textContent, /未能保存/);
+});
+
 test("placement adapts and estimates from band evidence, with no repeated exercises", () => {
   const { run } = loadUi();
   const measure = (pattern) => JSON.parse(run(`JSON.stringify((() => {
