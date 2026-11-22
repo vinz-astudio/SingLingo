@@ -168,40 +168,55 @@ function renderSlidingLyrics(state) {
         lyricCurr.appendChild(span);
       });
     }
-    // Inline sentence translation trigger right at the end of the active lyric line
+    // Inline sentence translation trigger right at the end of the active lyric line (hover to trigger & auto-pause)
     if (state.song_idx !== null) {
       const tBtn = document.createElement("button");
       tBtn.type = "button";
       tBtn.className = "dock-line-trans";
       tBtn.textContent = "译";
-      tBtn.title = "结合上下句翻译与理解本句";
-      tBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
+      tBtn.title = "悬停结合上下句翻译与理解本句";
+      let tHoverTimer = null;
+      let tPausedByHover = false;
+      tBtn.addEventListener("mouseenter", (e) => {
+        clearTimeout(tHoverTimer);
         const cx = e.clientX;
-        await invoke("show_dock_tip", {
-          clientX: cx,
-          payload: {
-            word: "💡 整句对照理解",
-            phonetic: state.song_title || "",
-            phrase: "",
-            zh: state.text || "",
-            ctx: "🤖 Singo 正在结合上下句解析…",
-          },
-        }).catch(() => {});
-        const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
-          () => "暂无解析",
-        );
-        await invoke("show_dock_tip", {
-          clientX: cx,
-          payload: {
-            word: "💡 整句对照理解",
-            phonetic: state.song_title || "",
-            phrase: "",
-            zh: state.text || "",
-            ctx: msg,
-          },
-        }).catch(() => {});
+        tHoverTimer = setTimeout(async () => {
+          const didPause = await invoke("pause_for_hover").catch(() => false);
+          if (didPause) tPausedByHover = true;
+          await invoke("show_dock_tip", {
+            clientX: cx,
+            payload: {
+              word: "💡 整句对照理解",
+              phonetic: state.song_title || "",
+              phrase: "",
+              zh: state.text || "",
+              ctx: "🤖 Singo 正在结合上下句解析…",
+            },
+          }).catch(() => {});
+          const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
+            () => "暂无解析",
+          );
+          await invoke("show_dock_tip", {
+            clientX: cx,
+            payload: {
+              word: "💡 整句对照理解",
+              phonetic: state.song_title || "",
+              phrase: "",
+              zh: state.text || "",
+              ctx: msg,
+            },
+          }).catch(() => {});
+        }, 200);
       });
+      tBtn.addEventListener("mouseleave", async () => {
+        clearTimeout(tHoverTimer);
+        await invoke("hide_dock_tip").catch(() => {});
+        if (tPausedByHover) {
+          tPausedByHover = false;
+          await invoke("resume_from_hover").catch(() => {});
+        }
+      });
+      tBtn.addEventListener("click", (e) => e.stopPropagation());
       lyricCurr.appendChild(tBtn);
     }
   }

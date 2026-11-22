@@ -27,15 +27,19 @@ let scrubbing = false;
 let lastRenderedSongIdx = -1;
 let lastRenderedLineIdx = -1;
 
-let activeTab = "lyrics"; // "lyrics" | "chat" | "settings"
+let activeTab = "lyrics"; // "lyrics" | "chat" | "library" | "settings"
 let currentAiMode = "off";
 let aiCapability = "off";
 
 const tabLyrics = document.getElementById("tabLyrics");
 const tabChat = document.getElementById("tabChat");
+const tabLibrary = document.getElementById("tabLibrary");
 const tabSettings = document.getElementById("tabSettings");
 const lyricsView = document.getElementById("lyricsView");
 const chatView = document.getElementById("chatView");
+const libraryView = document.getElementById("libraryView");
+const libraryList = document.getElementById("libraryList");
+const libHint = document.getElementById("libHint");
 const settingsView = document.getElementById("settingsView");
 const chatMsgs = document.getElementById("chatMsgs");
 const chatInput = document.getElementById("chatInput");
@@ -106,21 +110,86 @@ function setTab(tab) {
   activeTab = tab;
   tabLyrics.classList.toggle("active", tab === "lyrics");
   tabChat.classList.toggle("active", tab === "chat");
+  tabLibrary.classList.toggle("active", tab === "library");
   tabSettings.classList.toggle("active", tab === "settings");
   lyricsView.style.display = tab === "lyrics" ? "flex" : "none";
   chatView.style.display = tab === "chat" ? "flex" : "none";
+  libraryView.style.display = tab === "library" ? "flex" : "none";
   settingsView.style.display = tab === "settings" ? "flex" : "none";
   updateChromeForHeight();
   if (tab === "chat") {
     (aiCapability === "conversation" ? chatInput : studyToolInput).focus();
     refreshAiStatus();
   }
+  if (tab === "library") loadLibraryOverview();
   if (tab === "settings") loadSettingsIntoUi();
 }
 
 tabLyrics.addEventListener("click", () => setTab("lyrics"));
 tabChat.addEventListener("click", () => setTab("chat"));
+tabLibrary.addEventListener("click", () => setTab("library"));
 tabSettings.addEventListener("click", () => setTab("settings"));
+
+async function loadLibraryOverview() {
+  if (!libraryList) return;
+  const items = await invoke("get_library_overview").catch(() => []);
+  libraryList.innerHTML = "";
+  if (!items || items.length === 0) {
+    libraryList.innerHTML = `<div class="lib-empty">曲库暂无歌曲，可在「伴学 / 对话」中搜歌入库。</div>`;
+    return;
+  }
+  items.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "lib-item";
+    const info = document.createElement("div");
+    info.className = "lib-info";
+    const title = document.createElement("div");
+    title.className = "lib-song-title";
+    title.textContent = `${item.title} — ${item.artist || "未知歌手"}`;
+    const meta = document.createElement("div");
+    meta.className = "lib-meta";
+    meta.textContent = `${item.level || "综合"} · 已预译 ${item.translated_count}/${item.line_count} 句 · ${item.trans_tag}`;
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "lib-actions";
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "lib-btn";
+    playBtn.textContent = "▶ 播放";
+    playBtn.addEventListener("click", async () => {
+      await invoke("load_song", { idx: item.idx }).catch(() => {});
+      setTab("lyrics");
+    });
+
+    const retransBtn = document.createElement("button");
+    retransBtn.type = "button";
+    retransBtn.className = "lib-btn primary";
+    retransBtn.textContent = item.translated_count >= item.line_count && item.line_count > 0 ? "🔄 重译" : "✨ 补译";
+    retransBtn.title = "使用当前设置的 AI 模型重新翻译整句并保存复用";
+    retransBtn.addEventListener("click", async () => {
+      const force = item.translated_count >= item.line_count && item.line_count > 0;
+      const msg = await invoke("retranslate_song", { songIdx: item.idx, force }).catch(() => "触发失败");
+      if (libHint) libHint.textContent = msg;
+      loadLibraryOverview();
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "lib-btn danger";
+    delBtn.textContent = "🗑 删除";
+    delBtn.addEventListener("click", async () => {
+      const msg = await invoke("delete_song", { songIdx: item.idx }).catch((e) => String(e));
+      if (libHint) libHint.textContent = msg;
+      loadLibraryOverview();
+    });
+
+    actions.append(playBtn, retransBtn, delBtn);
+    row.append(info, actions);
+    libraryList.appendChild(row);
+  });
+}
 
 function appendMsg(text, isUser, queries = []) {
   const message = document.createElement("div");
@@ -803,21 +872,45 @@ function renderTokensInto(container, line, lineIdx) {
   tBtn.type = "button";
   tBtn.className = "line-trans-btn";
   tBtn.textContent = "译";
-  tBtn.title = "结合上下句翻译与理解本句";
-  tBtn.addEventListener("click", async (e) => {
-    e.stopPropagation();
-    let box = container.querySelector(".line-trans-box");
-    if (box) {
-      box.remove();
-      return;
-    }
-    box = document.createElement("div");
-    box.className = "line-trans-box";
-    box.textContent = "🤖 Singo 正在结合上下句解析…";
-    container.appendChild(box);
-    const msg = await invoke("explain_line_with_context", { lineIdx }).catch(() => "暂无解析");
-    box.textContent = msg;
+  tBtn.title = "悬停结合上下句翻译与理解本句";
+  tBtn.addEventListener("mouseenter", (e) => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(async () => {
+      const didPause = await invoke("pause_for_hover").catch(() => false);
+      if (didPause) pausedByHover = true;
+      const tipPhrase = document.getElementById("tipPhrase");
+      const tipContext = document.getElementById("tipContext");
+      document.getElementById("tipWord").textContent = "💡 整句对照理解";
+      document.getElementById("tipPhon").textContent = songs[state.song_idx]?.title || "";
+      document.getElementById("tipLevel").textContent = "";
+      tipPhrase.style.display = "none";
+      document.getElementById("tipZh").textContent = line.raw_text || "";
+      document.getElementById("tipEn").textContent = "";
+      tipContext.textContent = "🤖 Singo 正在结合上下句解析…";
+      tipContext.style.display = "block";
+      positionTooltip(e.clientX, e.clientY);
+      tooltip.style.display = "block";
+      const token = `line|${lineIdx}`;
+      tBtn.dataset.activeHover = token;
+      const msg = await invoke("explain_line_with_context", { lineIdx }).catch(() => "暂无解析");
+      if (tooltip.style.display === "block" && tBtn.dataset.activeHover === token) {
+        tipContext.textContent = msg;
+      }
+    }, 200);
   });
+  tBtn.addEventListener("mousemove", (e) => {
+    if (tooltip.style.display === "block") positionTooltip(e.clientX, e.clientY);
+  });
+  tBtn.addEventListener("mouseleave", async () => {
+    clearTimeout(hoverTimer);
+    delete tBtn.dataset.activeHover;
+    tooltip.style.display = "none";
+    if (pausedByHover) {
+      pausedByHover = false;
+      await invoke("resume_from_hover").catch(() => {});
+    }
+  });
+  tBtn.addEventListener("click", (e) => e.stopPropagation());
   container.appendChild(tBtn);
 }
 
@@ -986,6 +1079,10 @@ listen("songs-updated", async () => {
   populateSongSelect();
   lastRenderedSongIdx = -1;
   applyState(await invoke("get_state"));
+  if (activeTab === "library") loadLibraryOverview();
+});
+listen("library-updated", () => {
+  if (activeTab === "library") loadLibraryOverview();
 });
 listen("lyrics-profile-updated", async () => {
   songs = await invoke("get_songs");

@@ -12,6 +12,7 @@
       <div class="tab-group">
         <button id="tabLyrics" class="tab-btn active">📜 歌词</button>
         <button id="tabChat" class="tab-btn">伴学</button>
+        <button id="tabLibrary" class="tab-btn">📚 曲库</button>
         <button id="tabSettings" class="tab-btn">⚙ 设置</button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
@@ -29,6 +30,15 @@
       <button id="btnHideLyrics" class="icon-close" title="隐藏卡片">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
       </button>
+    </div>
+
+    <!-- Library Management View -->
+    <div id="libraryView" class="card-view library-view" style="display:none;">
+      <div class="lib-head">
+        <span class="lib-title">📚 曲库与整句预译管理</span>
+        <span id="libHint" class="lib-hint">下载后默认后台预译并保存复用；可按当前 AI 模型重新翻译。</span>
+      </div>
+      <div id="libraryList" class="lib-list"></div>
     </div>
 
     <!-- Full Spacious Settings View -->

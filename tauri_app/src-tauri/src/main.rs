@@ -503,6 +503,14 @@ fn set_lyric_dock(app: tauri::AppHandle, edge: Option<lyric_dock::Edge>) -> Resu
     Ok(())
 }
 
+fn ai_mode_label(ai_mode: &str) -> &'static str {
+    match ai_mode {
+        "advanced" => "本地 4B",
+        "api" => "API 讲解",
+        _ => "轻量伴学",
+    }
+}
+
 fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -522,11 +530,13 @@ fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
         if ai_mode == "off" || lines.is_empty() {
             return;
         }
+        let mut updated_any = false;
         for idx in 0..lines.len() {
             {
                 let state = app.state::<Mutex<AppState>>();
                 let st = state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.current_idx != Some(song_idx) || st.settings.ai_mode == "off" {
+                let still_exists = st.songs.iter().any(|s| s.id == song_id);
+                if !still_exists || st.settings.ai_mode == "off" {
                     return;
                 }
             }
@@ -555,9 +565,21 @@ fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
             if let Some(reply) = reply_opt {
                 if !reply.is_empty() {
                     write_ai_cache(&base_dir, cache_key, reply);
+                    updated_any = true;
+                    if idx % 4 == 0 {
+                        let _ = app.emit("library-updated", ());
+                    }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+        if updated_any {
+            write_ai_cache(
+                &base_dir,
+                format!("meta|{}|tag", song_id),
+                ai_mode_label(&ai_mode).to_string(),
+            );
+            let _ = app.emit("library-updated", ());
         }
     });
 }
@@ -1146,6 +1168,147 @@ fn write_ai_cache(base_dir: &Path, key: String, val: String) {
     }
 }
 
+fn clear_song_ai_cache(base_dir: &Path, song_id: &str) {
+    let p = ai_cache_path(base_dir);
+    let Ok(raw) = std::fs::read_to_string(&p) else {
+        return;
+    };
+    let Ok(mut map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&raw) else {
+        return;
+    };
+    let sent_prefix = format!("sent|{}|", song_id);
+    let meta_key = format!("meta|{}|tag", song_id);
+    map.retain(|k, _| !k.starts_with(&sent_prefix) && k != &meta_key);
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
+#[derive(Serialize)]
+struct SongLibraryItem {
+    idx: usize,
+    id: String,
+    title: String,
+    artist: String,
+    level: String,
+    line_count: usize,
+    translated_count: usize,
+    trans_tag: String,
+}
+
+#[tauri::command]
+fn get_library_overview(state: State<'_, Mutex<AppState>>) -> Vec<SongLibraryItem> {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let cache_map: std::collections::HashMap<String, String> = std::fs::read_to_string(ai_cache_path(&st.base_dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    st.songs
+        .iter()
+        .enumerate()
+        .map(|(idx, song)| {
+            let prefix = format!("sent|{}|", song.id);
+            let translated_count = cache_map.keys().filter(|k| k.starts_with(&prefix)).count();
+            let line_count = song
+                .analysis
+                .lines
+                .iter()
+                .filter(|l| !l.raw_text.trim().is_empty())
+                .count();
+            let trans_tag = cache_map
+                .get(&format!("meta|{}|tag", song.id))
+                .cloned()
+                .unwrap_or_else(|| {
+                    if translated_count > 0 {
+                        "已缓存".to_string()
+                    } else {
+                        "未预译".to_string()
+                    }
+                });
+            SongLibraryItem {
+                idx,
+                id: song.id.clone(),
+                title: song.title.clone(),
+                artist: song.artist.clone(),
+                level: song.analysis.vocabulary.level.unwrap_or("综合").to_string(),
+                line_count,
+                translated_count,
+                trans_tag,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn retranslate_song(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    song_idx: usize,
+    force: bool,
+) -> String {
+    let (base_dir, song_id, title, ai_mode) = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(song) = st.songs.get(song_idx) else {
+            return "未找到该歌曲。".to_string();
+        };
+        (
+            st.base_dir.clone(),
+            song.id.clone(),
+            song.title.clone(),
+            st.settings.ai_mode.clone(),
+        )
+    };
+    if ai_mode == "off" {
+        return "请先在「⚙ 设置」开启「本地 4B」或「API 歌词讲解」，再执行整句预译。".to_string();
+    }
+    if force {
+        clear_song_ai_cache(&base_dir, &song_id);
+        let _ = app.emit("library-updated", ());
+    }
+    spawn_song_precache(app, song_idx);
+    format!("已开始在后台用「{}」翻译《{}》，完成后会自动保存复用。", ai_mode_label(&ai_mode), title)
+}
+
+#[tauri::command]
+fn delete_song(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    song_idx: usize,
+) -> Result<String, String> {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(target) = st.songs.get(song_idx).cloned() else {
+        return Err("未找到该歌曲".to_string());
+    };
+    let lib_path = st.media_dir.join("library.json");
+    let raw = std::fs::read_to_string(&lib_path).map_err(|e| e.to_string())?;
+    let mut obj: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    obj.retain(|k, v| {
+        k != &target.id && v.get("id").and_then(|x| x.as_str()) != Some(target.id.as_str())
+    });
+    let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+    std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+    if let Some(audio_path) = target.mp3_path(&st.media_dir) {
+        let _ = std::fs::remove_file(audio_path);
+    }
+    clear_song_ai_cache(&st.base_dir, &target.id);
+    let was_current = st.current_idx == Some(song_idx);
+    if was_current {
+        st.audio.close();
+        st.current_idx = None;
+        st.active_line_idx = 0;
+    }
+    let current_id = st.current_idx.and_then(|i| st.songs.get(i)).map(|s| s.id.clone());
+    st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+    st.current_idx = current_id.and_then(|id| st.songs.iter().position(|s| s.id == id));
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    let _ = app.emit("songs-updated", ());
+    let _ = app.emit("library-updated", ());
+    let _ = app.emit("state-changed", snap);
+    Ok(format!("已从曲库删除《{}》", target.title))
+}
+
 #[tauri::command]
 async fn lookup_word_ai(
     app: tauri::AppHandle,
@@ -1360,7 +1523,9 @@ fn run_ingest_helper(
     let audio = song_has_audio(&st.songs[index], &st.media_dir);
     let snap = st.snapshot(is_lyrics_visible(app));
     drop(st);
+    spawn_song_precache(app.clone(), index);
     let _ = app.emit("songs-updated", ());
+    let _ = app.emit("library-updated", ());
     let _ = app.emit("state-changed", snap);
     BotReply {
         reply: if playing {
@@ -2256,6 +2421,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_songs,
+            get_library_overview,
+            retranslate_song,
+            delete_song,
             get_state,
             get_lyric_dock_state,
             set_lyric_dock,
