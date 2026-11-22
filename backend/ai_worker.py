@@ -244,7 +244,7 @@ def generate_compact(prompt, max_new_tokens):
         command = [
             str(MODEL_DIR / "llama-cli.exe"), "--model", str(compact_weights(MODEL_DIR)),
             "--file", str(path), "--n-predict", str(max_new_tokens),
-            "--ctx-size", "4096", "--threads", "6", "--temp", "0.6", "--top-p", "0.9",
+            "--ctx-size", "4096", "--threads", "6", "--temp", "0.35", "--top-p", "0.9",
             "--repeat-penalty", "1.08", "--offline",
             "--no-conversation", "--no-display-prompt", "--no-warmup", "--simple-io",
         ]
@@ -296,32 +296,21 @@ def handle_hover(req: dict) -> dict:
     return {"ok": bool(reply), "context": reply}
 
 
-def looks_like_app_action(query: str, candidates: list, last_turn_unverified: bool = False) -> bool:
-    if candidates or last_turn_unverified:
-        return True
-    low = query.casefold()
-    action_hints = (
-        "搜", "找歌", "找一首", "哪首歌", "推荐", "入库", "加入曲库", "加歌", "曲库",
-        "听过多少", "查过多少", "学习记录", "学习进度", "能做什么", "支持什么", "小考", "歌单",
-        "怎么样了", "生效", "find song", "recommend", "library", "add song", "playlist", "progress",
-    )
-    return any(h in low for h in action_hints)
-
-
 def handle_chat(req: dict, *, allow_tools=None) -> dict:
     if allow_tools is None:
         allow_tools = req.get("tool_protocol") == 1 and MODEL_DIR.resolve() != LEGACY_MODEL.resolve()
     learning_system = (
-        "你是 Singo 英语学习助手，耐心、自然、像真人英语老师一样用用户的语言回答（中文问题用简体中文）。"
-        "回答要清晰完整，不要敷衍或强行压缩字数。讲语法题时指出错误、说明原因并给出自然例句；"
-        "讲歌词时先给出地道中文句意，再点出关键表达、语气或修辞。"
-        "如果用户问歌词但当前没有提供具体歌词，请提示用户贴出原句，不要自己编造歌词。"
-        "如果提供了本地词典或语法参考资料，请结合它们准确作答，但用自然语言表达，不要机械复述标签。"
+        "你是 Singo 英语学习助手，用用户的语言回答（中文问题用简体中文）。"
+        "直奔重点，不写客套话、开场白和空话；讲清词义、语法或句意即可，控制在 3–6 句内，不要长篇大论。"
+        "讲语法题时指出错误、说明原因并给 1 个自然例句；讲歌词时先译句意，再点出关键表达或语气。"
+        "没有可用歌词时，请用户贴出原句，不要自己编造歌词。"
+        "本轮没有执行任何应用工具：严禁声称自己已经搜歌、下载、入库、播放、删除或修改了设置。"
+        "如果用户是要你执行操作，如实说明这轮尚未执行，并请用户直接给出歌名或操作指令。"
         "CEFR 衡量语言能力（A1/A2 基础，B1 中级，B2 中高级，C1/C2 高级）。"
     )
     history = []
     last_turn_unverified = False
-    recent = (req.get("history") or [])[-8:]
+    recent = (req.get("history") or [])[-6:]
     for turn in recent:
         question = turn.get("question", "").strip()
         answer = turn.get("answer", "").split("\n\nAI 生成", 1)[0].strip()
@@ -330,12 +319,12 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
             if last_turn_unverified:
                 answer = "这轮对话没有核实曲库状态。"
             history.extend([
-                {"role": "user", "content": question[:600]},
-                {"role": "assistant", "content": answer[:1000]},
+                {"role": "user", "content": question[:400]},
+                {"role": "assistant", "content": answer[:600]},
             ])
-    query = (req.get("query") or "")[:1200]
+    query = (req.get("query") or "")[:1000]
     candidates = req.get("candidates") or []
-    if allow_tools and looks_like_app_action(query, candidates, last_turn_unverified):
+    if allow_tools:
         action_result = handle_action_prompt(query, candidates, history, last_turn_unverified)
         if action_result is not None:
             action_result.setdefault("tools_enabled", True)
@@ -347,12 +336,12 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
         learning_system += prof
     context = [
         f"{heading}：{req[key][:limit]}" for key, heading, limit in (
-            ("grammar_reference", "本地语法资料", 600), ("song", "歌曲", 120),
-            ("line", "当前歌词", 400), ("reference", "本地词句参考", 480),
+            ("grammar_reference", "本地语法资料", 500), ("song", "歌曲", 120),
+            ("line", "当前歌词", 400), ("reference", "本地词句参考", 420),
         ) if req.get(key)
     ]
     prompt = "\n".join(["<参考资料>", *context, "</参考资料>", f"问题：{query}"]) if context else query
-    reply = generate_reply(learning_system, prompt, max_new_tokens=768, history=history)
+    reply = generate_reply(learning_system, prompt, max_new_tokens=320, history=history)
     result = parse_chat_output(reply, False)
     if result["ok"]:
         result["tools_enabled"] = allow_tools
