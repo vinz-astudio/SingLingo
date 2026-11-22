@@ -59,7 +59,15 @@ fn spawn_mci_worker() -> Sender<MciOp> {
     let (tx, rx) = mpsc::channel::<MciOp>();
     std::thread::spawn(move || {
         const ALIAS: &str = "songenglish_mci";
-        while let Ok(op) = rx.recv() {
+        let mut pending: Option<MciOp> = None;
+        loop {
+            let op = match pending.take() {
+                Some(p) => p,
+                None => match rx.recv() {
+                    Ok(o) => o,
+                    Err(_) => break,
+                },
+            };
             match op {
                 MciOp::Open { path, vol_mci, speed_mci, reply } => {
                     let _ = mci_raw(&format!("stop {ALIAS}"));
@@ -92,7 +100,22 @@ fn spawn_mci_worker() -> Sender<MciOp> {
                     let (err, _) = mci_raw(&format!("resume {ALIAS}"));
                     let _ = reply.send(err == 0);
                 }
-                MciOp::Seek { ms, playing, reply } => {
+                MciOp::Seek { mut ms, mut playing, mut reply } => {
+                    // Coalesce rapid queued seeks so MCI never builds up a lag backlog
+                    while let Ok(next_op) = rx.try_recv() {
+                        match next_op {
+                            MciOp::Seek { ms: nms, playing: npl, reply: nrep } => {
+                                let _ = reply.send(true);
+                                ms = nms;
+                                playing = npl;
+                                reply = nrep;
+                            }
+                            other => {
+                                pending = Some(other);
+                                break;
+                            }
+                        }
+                    }
                     let (err, _) = if playing {
                         mci_raw(&format!("play {ALIAS} from {ms}"))
                     } else {
@@ -100,7 +123,16 @@ fn spawn_mci_worker() -> Sender<MciOp> {
                     };
                     let _ = reply.send(err == 0);
                 }
-                MciOp::SetVolume(vol_mci) => {
+                MciOp::SetVolume(mut vol_mci) => {
+                    while let Ok(next_op) = rx.try_recv() {
+                        match next_op {
+                            MciOp::SetVolume(v) => vol_mci = v,
+                            other => {
+                                pending = Some(other);
+                                break;
+                            }
+                        }
+                    }
                     let _ = mci_raw(&format!("setaudio {ALIAS} volume to {vol_mci}"));
                 }
                 MciOp::SetSpeed(speed_mci) => {

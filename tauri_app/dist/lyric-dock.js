@@ -83,8 +83,23 @@ let scrubbing = false;
 let currentState = null;
 let renderedLineKey = "";
 let hoverTimer = null;
+let hideDockTipTimer = null;
+let hoverSeq = 0;
 let pausedByHover = false;
 let currentAiMode = "essential";
+
+function scheduleDockTipHide() {
+  clearTimeout(hideDockTipTimer);
+  const mySeq = hoverSeq;
+  hideDockTipTimer = setTimeout(async () => {
+    if (mySeq !== hoverSeq) return;
+    await invoke("hide_dock_tip").catch(() => {});
+    if (pausedByHover && mySeq === hoverSeq) {
+      pausedByHover = false;
+      await invoke("resume_from_hover").catch(() => {});
+    }
+  }, 220);
+}
 
 invoke("get_settings").then((s) => { if (s?.ai_mode) currentAiMode = s.ai_mode; }).catch(() => {});
 
@@ -104,10 +119,14 @@ function updateLoopBtn(mode) {
 function attachDockWordHover(span, tok, tokIdx, state) {
   span.addEventListener("mouseenter", (e) => {
     clearTimeout(hoverTimer);
+    clearTimeout(hideDockTipTimer);
+    const mySeq = ++hoverSeq;
+    const clientX = e.clientX;
     hoverTimer = setTimeout(async () => {
+      if (mySeq !== hoverSeq) return;
       const didPause = await invoke("pause_for_hover").catch(() => false);
+      if (mySeq !== hoverSeq) return;
       if (didPause) pausedByHover = true;
-      const clientX = e.clientX;
       const tokensArr = (state.tokens || []).map((t) => t.text);
       const res = await invoke("lookup_word", {
         word: tok.text,
@@ -119,7 +138,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
         tokKind: tok.kind || "word",
         grammarFocus: state.grammar_focus || "",
       }).catch(() => null);
-      if (!res) return;
+      if (!res || mySeq !== hoverSeq) return;
       const baseCtx =
         res.context_note ||
         (currentAiMode !== "off"
@@ -136,12 +155,10 @@ function attachDockWordHover(span, tok, tokIdx, state) {
         },
       }).catch(() => {});
 
-      if (currentAiMode !== "off" && tok.kind !== "onomatopoeia" && state.text) {
-        const hoverKey = `${tok.text}|${state.text}`;
-        span.dataset.activeHover = hoverKey;
+      if (currentAiMode !== "off" && tok.kind !== "onomatopoeia" && state.text && mySeq === hoverSeq) {
         invoke("lookup_word_ai", { word: tok.text, lineText: state.text })
           .then((aiNote) => {
-            if (aiNote && span.dataset.activeHover === hoverKey) {
+            if (aiNote && mySeq === hoverSeq) {
               invoke("show_dock_tip", {
                 clientX,
                 payload: {
@@ -161,14 +178,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
 
   span.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
-    delete span.dataset.activeHover;
-    setTimeout(async () => {
-      await invoke("hide_dock_tip").catch(() => {});
-      if (pausedByHover) {
-        pausedByHover = false;
-        await invoke("resume_from_hover").catch(() => {});
-      }
-    }, 220);
+    scheduleDockTipHide();
   });
 }
 
@@ -205,14 +215,16 @@ function renderSlidingLyrics(state) {
       tBtn.className = "dock-line-trans";
       tBtn.textContent = "译";
       tBtn.title = "悬停结合上下句翻译与理解本句";
-      let tHoverTimer = null;
-      let tPausedByHover = false;
       tBtn.addEventListener("mouseenter", (e) => {
-        clearTimeout(tHoverTimer);
+        clearTimeout(hoverTimer);
+        clearTimeout(hideDockTipTimer);
+        const mySeq = ++hoverSeq;
         const cx = e.clientX;
-        tHoverTimer = setTimeout(async () => {
+        hoverTimer = setTimeout(async () => {
+          if (mySeq !== hoverSeq) return;
           const didPause = await invoke("pause_for_hover").catch(() => false);
-          if (didPause) tPausedByHover = true;
+          if (mySeq !== hoverSeq) return;
+          if (didPause) pausedByHover = true;
           await invoke("show_dock_tip", {
             clientX: cx,
             payload: {
@@ -226,6 +238,7 @@ function renderSlidingLyrics(state) {
           const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
             () => "暂无解析",
           );
+          if (mySeq !== hoverSeq) return;
           await invoke("show_dock_tip", {
             clientX: cx,
             payload: {
@@ -239,14 +252,8 @@ function renderSlidingLyrics(state) {
         }, 200);
       });
       tBtn.addEventListener("mouseleave", () => {
-        clearTimeout(tHoverTimer);
-        setTimeout(async () => {
-          await invoke("hide_dock_tip").catch(() => {});
-          if (tPausedByHover) {
-            tPausedByHover = false;
-            await invoke("resume_from_hover").catch(() => {});
-          }
-        }, 220);
+        clearTimeout(hoverTimer);
+        scheduleDockTipHide();
       });
       tBtn.addEventListener("click", (e) => e.stopPropagation());
       lyricCurr.appendChild(tBtn);
@@ -319,13 +326,34 @@ async function refresh() {
   }
 }
 
+let actInFlight = false;
+let pendingAct = null;
 function act(command, args) {
   notice.hidden = true;
+  if (command !== "pause_for_hover") {
+    pausedByHover = false;
+    hoverSeq++;
+    clearTimeout(hoverTimer);
+    clearTimeout(hideDockTipTimer);
+  }
+  if (actInFlight) {
+    pendingAct = { command, args };
+    return;
+  }
+  actInFlight = true;
   invoke(command, args)
     .then(() => void refresh())
     .catch((error) => {
       notice.textContent = typeof error === "string" ? error : "操作失败，请重试。";
       notice.hidden = false;
+    })
+    .finally(() => {
+      actInFlight = false;
+      if (pendingAct) {
+        const next = pendingAct;
+        pendingAct = null;
+        act(next.command, next.args);
+      }
     });
 }
 
@@ -426,6 +454,12 @@ window.addEventListener("mouseup", (e) => {
     scrubbing = false;
     act("seek_ms", { ms: targetMs });
   }
+  barDragStartX = null;
+  barDragging = false;
+  scrubbing = false;
+});
+window.addEventListener("blur", () => {
+  scrubbing = false;
   barDragStartX = null;
   barDragging = false;
 });

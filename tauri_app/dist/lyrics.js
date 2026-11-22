@@ -873,6 +873,7 @@ let hoverTimer = null;
 let hideTipTimer = null;
 let tooltipHovered = false;
 let pausedByHover = false;
+let cardHoverSeq = 0;
 
 function scheduleHideTooltip() {
   clearTimeout(hideTipTimer);
@@ -904,8 +905,12 @@ function clearComboHighlight() {
 function attachWordHover(el, tok, line, tokIdx, container) {
   el.addEventListener("mouseenter", (e) => {
     clearTimeout(hoverTimer);
+    clearTimeout(hideTipTimer);
+    const mySeq = ++cardHoverSeq;
     hoverTimer = setTimeout(async () => {
+      if (mySeq !== cardHoverSeq) return;
       const didPause = await invoke("pause_for_hover");
+      if (mySeq !== cardHoverSeq) return;
       if (didPause) pausedByHover = true;
       const song = songs[state.song_idx];
       const songTitle = song?.title || "";
@@ -1018,8 +1023,12 @@ function renderTokensInto(container, line, lineIdx) {
   tBtn.title = "悬停结合上下句翻译与理解本句";
   tBtn.addEventListener("mouseenter", (e) => {
     clearTimeout(hoverTimer);
+    clearTimeout(hideTipTimer);
+    const mySeq = ++cardHoverSeq;
     hoverTimer = setTimeout(async () => {
+      if (mySeq !== cardHoverSeq) return;
       const didPause = await invoke("pause_for_hover").catch(() => false);
+      if (mySeq !== cardHoverSeq) return;
       if (didPause) pausedByHover = true;
       const tipPhrase = document.getElementById("tipPhrase");
       const tipContext = document.getElementById("tipContext");
@@ -1193,6 +1202,8 @@ scrubBar.addEventListener("change", async () => {
   const ms = Math.round((Number(scrubBar.value) / 1000) * (state.len_ms || 1));
   applyState(await invoke("seek_ms", { ms }));
 });
+window.addEventListener("mouseup", () => { scrubbing = false; });
+window.addEventListener("blur", () => { scrubbing = false; });
 
 document.getElementById("resizeGrip").addEventListener("mousedown", (e) => {
   if (e.button === 0) lyrWin.startResizeDragging("SouthEast");
@@ -1258,7 +1269,16 @@ async function init() {
   populateSongSelect();
   lastRenderedSongIdx = -1;
   applyState(await invoke("get_state"));
-  setInterval(async () => applyState(await invoke("get_state")), 120);
+  let statePolling = false;
+  setInterval(async () => {
+    if (statePolling) return;
+    statePolling = true;
+    try {
+      applyState(await invoke("get_state"));
+    } finally {
+      statePolling = false;
+    }
+  }, 140);
   await settingsReady;
   if (songs.length === 0 && !studyLevel.value) {
     setTab("chat");

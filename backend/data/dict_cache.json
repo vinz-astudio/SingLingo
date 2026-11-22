@@ -1,442 +1,10 @@
 {
-  "summer": {
-    "word": "summer",
-    "cefr": "A1",
-    "phonetic": "/ˈsʌmər/",
-    "zh_explain": "n. 夏天，夏季；<文>年，岁；（建筑）大梁；（天文）从夏至到秋分这段时期；全盛期; v. （在某地...",
-    "definition": "the warmest season of the year, coming between spring and autumn",
-    "source": "Oxford5000"
-  },
-  "ever": {
-    "word": "ever",
-    "cefr": "A1",
-    "phonetic": "/ˈevər/",
-    "zh_explain": "adv. 曾经，从来，在任何时候；一直，始终；越来越，愈发；究竟，到底；非常，确实; 【名】 （Ev...",
-    "definition": "used in negative sentences and questions, or sentences with if to mean ‘at any time’",
-    "source": "Oxford5000"
-  },
-  "out": {
-    "word": "out",
-    "cefr": "A1",
-    "phonetic": "/aʊt/",
-    "zh_explain": "adv. 出现；向外；在室外；出狱；遥远地；出海；退潮；指离球门线或终点线的距离；在公共娱乐场所；公...",
-    "definition": "away from the inside of a place or thing",
-    "source": "Oxford5000"
-  },
-  "outta": {
-    "word": "outta",
-    "cefr": "",
-    "phonetic": "/ˈʌʊɾə/",
-    "zh_explain": "prep. <非正式，非规范>离开；从……里面（同 out of）",
-    "definition": "(preposition) Out of.",
-    "source": "FreeDictionaryAPI"
-  },
-  "art": {
-    "word": "art",
-    "cefr": "A1",
-    "phonetic": "/ɑːrt/",
-    "zh_explain": "n. 美术，艺术；艺术品；技术，技巧；人文学科；艺术活动（the arts）; adj. 艺术性的;...",
-    "definition": "the use of the imagination to express ideas or feelings, particularly in painting, drawing or sculpture ",
-    "source": "Oxford5000"
-  },
-  "more": {
-    "word": "more",
-    "cefr": "A1",
-    "phonetic": "/ˈmeni/",
-    "zh_explain": "det. （数、量等）更多的，更大的（much、a lot of 和 many 的比较级）；另外的，...",
-    "definition": "used with plural nouns and verbs, especially in negative sentences or in more formal English, to mean ‘a large number of’. Also used in questions to ask about the size of a number, and with ‘as’, ‘so’ and ‘too’.",
-    "source": "Oxford5000"
-  },
-  "stupid": {
-    "word": "stupid",
-    "cefr": "A2",
-    "phonetic": "/ˈstuːpɪd/",
-    "zh_explain": "adj. 笨的，傻的，脑子不好使的；欠考虑的，糊涂的；（用以加强语气）讨厌的，恼人的，无聊的；（因醉...",
-    "definition": "showing a lack of thought or good judgement",
-    "source": "Oxford5000"
-  },
-  "crawl": {
-    "word": "crawl",
-    "cefr": "C1",
-    "phonetic": "/krɔːl/",
-    "zh_explain": "v. crawl 的过去式和过去分词：爬行，匍匐前进；缓慢行进，艰难地移动；（非正式）（crawl ...",
-    "definition": "to move forward on your hands and knees or with your body close to the ground",
-    "source": "Oxford5000"
-  },
-  ",": {
-    "word": ",",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "",
-    "definition": "",
-    "source": ""
-  },
-  "up": {
-    "word": "up",
-    "cefr": "A1",
-    "phonetic": "/ʌp/",
-    "zh_explain": "adv. 向上，由低向高；在高处；面朝上，面朝天；从地下到表面，向水面；向北方，朝北方；上，到（更重...",
-    "definition": "to or in a higher position somewhere",
-    "source": "Oxford5000"
-  },
-  "fool": {
-    "word": "fool",
-    "cefr": "B2",
-    "phonetic": "/fuːl/",
-    "zh_explain": "n. 傻瓜，笨蛋；<美，非正式>（对某物）有癖好的人，……迷；（旧时宫廷里的）弄臣，小丑；<英>奶油...",
-    "definition": "a person who you think behaves or speaks in a way that lacks intelligence or good judgement",
-    "source": "Oxford5000"
-  },
-  "mercer": {
-    "word": "mercer",
-    "cefr": "",
-    "phonetic": "/ˈmɚsɚ/",
-    "zh_explain": "",
-    "definition": "(noun) A merchant dealing in fabrics and textiles, especially silks and other fine cloths.",
-    "source": "FreeDictionaryAPI"
-  },
-  "pagan": {
-    "word": "pagan",
-    "cefr": "",
-    "phonetic": "/ˈpeɪɡən/",
-    "zh_explain": "n. 异教徒，非基督教徒（多神教或前基督教时期宗教的信奉者）；新异教主义者（现代异教运动信奉者）；无...",
-    "definition": "(noun) A person not adhering to a main world religion; a follower of a pantheistic or nature-worshipping religion. | (adjective) Relating to, characteristic of religions that differ from main world religions.",
-    "source": "FreeDictionaryAPI"
-  },
-  "get": {
-    "word": "get",
-    "cefr": "A1",
-    "phonetic": "/ɡet/",
-    "zh_explain": "v. get 的现在分词：得到，获得；收到；买到；挣得；变得（后接形容词或比较级，表示逐渐变化）; ...",
-    "definition": "to receive something",
-    "source": "Oxford5000"
-  },
-  "pebble": {
-    "word": "pebble",
-    "cefr": "",
-    "phonetic": "/ˈpɛb.əl/",
-    "zh_explain": "n. pebble 的复数：小圆石，卵石，鹅卵石；（表面处理）粗糙表面，桔皮状表面; v. pebb...",
-    "definition": "(noun) A small stone, especially one rounded by the action of water. | (verb) To pave with pebbles.",
-    "source": "FreeDictionaryAPI"
-  },
-  "each": {
-    "word": "each",
-    "cefr": "A1",
-    "phonetic": "/iːtʃ/",
-    "zh_explain": "det. 每，各，每一; pron. 每个，各个; adj. 每个的，各自的; adv. 给每个，对...",
-    "definition": "used to refer to every one of two or more people or things, when you are thinking about them separately",
-    "source": "Oxford5000"
-  },
-  "secretary": {
-    "word": "secretary",
-    "cefr": "A2",
-    "phonetic": "/ˈsekrəteri/",
-    "zh_explain": "n. 秘书；书记员，干事；部长，大臣；（英国大使、大臣的）助理",
-    "definition": "a person who works in an office, working for another person, dealing with mail and phone calls, keeping records, arranging meetings with people, etc.",
-    "source": "Oxford5000"
-  },
-  "thomas": {
-    "word": "thomas",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "n. 托马斯（男子名）；多马（耶稣十二门徒之一）",
-    "definition": "",
-    "source": "YoudaoDict"
-  },
-  "ball": {
-    "word": "ball",
-    "cefr": "A1",
-    "phonetic": "/bɔːl/",
-    "zh_explain": "n. 气球；热气球；气球状对话框；球形大酒杯；<非正式>蠢人；分期付款中最后一笔数目特大的还款; v...",
-    "definition": "a round object used for throwing, hitting or kicking in games and sports",
-    "source": "Oxford5000"
-  },
-  "bind": {
-    "word": "bind",
-    "cefr": "C1",
-    "phonetic": "/baɪnd/",
-    "zh_explain": "adj. 必然的，肯定的；受约束的，有义务的；被……所限制的，被……所束缚的；要到……去的，驶往……...",
-    "definition": "to tie somebody/something with rope, string, etc. so that they/it cannot move or are held together strongly",
-    "source": "Oxford5000"
-  },
-  "my": {
-    "word": "my",
-    "cefr": "A1",
-    "phonetic": "/maɪ/",
-    "zh_explain": "pron. 我的; int. 哎呀（表示惊奇等）；喔唷; n. （My）人名；（越）美；（老、柬）米",
-    "definition": "of or belonging to the speaker or writer",
-    "source": "Oxford5000"
-  },
-  "i": {
-    "word": "i",
-    "cefr": "A1",
-    "phonetic": "/aɪ/",
-    "zh_explain": "pron. 我（宾格）; n. 自我；极端自私的人；自我的一部分",
-    "definition": "used as the subject of a verb when the speaker or writer is referring to himself/herself",
-    "source": "Oxford5000"
-  },
-  "of": {
-    "word": "of",
-    "cefr": "A1",
-    "phonetic": "/əv/",
-    "zh_explain": "prep. ……的，属于；……的一部分；（用于数量词或容器名词后）表示计量；住在（某地）；关于，有关...",
-    "definition": "belonging to somebody; relating to somebody",
-    "source": "Oxford5000"
-  },
-  "glory": {
-    "word": "glory",
-    "cefr": "C1",
-    "phonetic": "/ˈɡlɔːri/",
-    "zh_explain": "n. 光荣，荣誉；（对上帝的）赞颂；壮丽，辉煌；值得称赞的事，引以为豪的成就；欣喜；天堂的荣耀（或福...",
-    "definition": "great success that brings somebody praise and honour and makes them famous",
-    "source": "Oxford5000"
-  },
-  "fresh": {
-    "word": "fresh",
-    "cefr": "A2",
-    "phonetic": "/freʃ/",
-    "zh_explain": "adj. 新鲜的；新近的，刚经历的；新的，不同的；新颖的，独创的；清新的，清爽的；（水）淡的，无盐的...",
-    "definition": "recently produced or picked and not frozen, dried or preserved in tins or cans",
-    "source": "Oxford5000"
-  },
-  "hoped": {
-    "word": "hoped",
-    "cefr": "",
-    "phonetic": "/hɒp/",
-    "zh_explain": "v. 希望（hope 的过去式和过去分词）",
-    "definition": "(noun) A short jump. | (verb) To jump a short distance.",
-    "source": "FreeDictionaryAPI"
-  },
-  "so": {
-    "word": "so",
-    "cefr": "A1",
-    "phonetic": "/səʊ/",
-    "zh_explain": "adv. （表程度）如此，这么；也一样（用于倒装）；（口语）那么（引出新话题）；确是如此; conj...",
-    "definition": "used to show the reason for something",
-    "source": "Oxford5000"
-  },
-  "take": {
-    "word": "take",
-    "cefr": "A1",
-    "phonetic": "/teɪk/",
-    "zh_explain": "v. take 的过去式；拿，取；接受；选择；花费（时间）",
-    "definition": "to carry or move something from one place to another",
-    "source": "Oxford5000"
-  },
-  "have": {
-    "word": "have",
-    "cefr": "A1",
-    "phonetic": "/həv/",
-    "zh_explain": "v. 有，拥有，具有；吃；得到；从事；允许；雇用；享有（have 的第三人称单数一般现在时）；（亲属...",
-    "definition": "to own, hold or possess something",
-    "source": "Oxford5000"
-  },
-  "hate": {
-    "word": "hate",
-    "cefr": "A1",
-    "phonetic": "/heɪt/",
-    "zh_explain": "v. 厌恶，不喜欢；仇恨，憎恨；（表示不愿说某事，或客气地请求）不愿，不想; n. 憎恶，憎恨；<非...",
-    "definition": "to dislike somebody/something very much",
-    "source": "Oxford5000"
-  },
-  "run": {
-    "word": "run",
-    "cefr": "A1",
-    "phonetic": "/rʌn/",
-    "zh_explain": "n. 流水更改：在生产或制造过程中对产品、设计或工艺流程进行的小幅修改或调整，通常可在不停止整条生产...",
-    "definition": "to move using your legs, going faster than when you walk",
-    "source": "Oxford5000"
-  },
-  "hear": {
-    "word": "hear",
-    "cefr": "A1",
-    "phonetic": "/hɪr/",
-    "zh_explain": "v. 听到（hear 的过去式和过去分词）；闻知; n. （Heard）人名；（英）赫德",
-    "definition": "to be aware of sounds with your ears",
-    "source": "Oxford5000"
-  },
-  "absolute": {
-    "word": "absolute",
-    "cefr": "B2",
-    "phonetic": "/ˈæbsəluːt/",
-    "zh_explain": "绝对; 绝对真理（absolute 的复数）",
-    "definition": "total and complete",
-    "source": "Oxford5000"
-  },
-  "let": {
-    "word": "let",
-    "cefr": "A1",
-    "phonetic": "/let/",
-    "zh_explain": "n. （英国英语）（房地产的）出租；已租出或待租房产；（房屋等的）出租期限; v. 让；准许；允许（...",
-    "definition": "used for making suggestions or as a polite way of telling people what you want them to do",
-    "source": "Oxford5000"
-  },
-  "shrine": {
-    "word": "shrine",
-    "cefr": "",
-    "phonetic": "/ʃɹaɪ̯n/",
-    "zh_explain": "n. 神殿，圣祠，神龛，圣地，神社；纪念地（与逝者或重大事件相关、供人瞻仰的地方，常与 to 连用）...",
-    "definition": "(noun) A holy or sacred place dedicated to a specific deity, ancestor, hero, martyr, saint, or similar figure of awe and respect, at which said figure is venerated or worshipped. | (verb) To enshrine; to place reverently, as if in a shrine.",
-    "source": "FreeDictionaryAPI"
-  },
-  "regret": {
-    "word": "regret",
-    "cefr": "B2",
-    "phonetic": "/rɪˈɡret/",
-    "zh_explain": "n. 后悔；遗憾（regret 的复数）；婉拒邀请的回复（正式用语）; v. 后悔；对…感到遗憾，抱...",
-    "definition": "a sad feeling because of something that has happened or something that you have done or not done",
-    "source": "Oxford5000"
-  },
-  "mornin": {
-    "word": "mornin",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "n. 早晨，上午，早上；黎明，破晓，清早；初期，开端（多用于文学或比喻）",
-    "definition": "",
-    "source": ""
-  },
-  "climb": {
-    "word": "climb",
-    "cefr": "B1",
-    "phonetic": "/klaɪm/",
-    "zh_explain": "vt. 攀登，爬（climb 的过去式及过去分词）; vi. 攀登，爬；（飞机、太阳等）爬升；（价格...",
-    "definition": "an act of climbing up a mountain, rock or large number of steps; a period of time spent climbing",
-    "source": "Oxford5000"
-  },
   "to": {
     "word": "to",
     "cefr": "A1",
     "phonetic": "/tə/",
     "zh_explain": "prep. 朝；位于……；到某处；到某状态；差；给；对于；比；连着；对着；等于；向……表示敬意；伴随...",
     "definition": "used to show purpose or intention",
-    "source": "Oxford5000"
-  },
-  "where": {
-    "word": "where",
-    "cefr": "A1",
-    "phonetic": "/wer/",
-    "zh_explain": "adv. 在哪里，去哪儿，从哪里；……的地方，在那里；到什么地步，在哪方面; pron. 哪里; c...",
-    "definition": "in or to what place or situation",
-    "source": "Oxford5000"
-  },
-  "burr": {
-    "word": "burr",
-    "cefr": "",
-    "phonetic": "/bɝ/",
-    "zh_explain": "n. （语音学）粗喉音，重浊的 r 音；（植物）芒刺（带刺的种子或果壳）；呼呼声，嗡嗡声；（机械加工...",
-    "definition": "(noun) A sharp, pointy object, such as a sliver or splinter.",
-    "source": "FreeDictionaryAPI"
-  },
-  "alexander": {
-    "word": "alexander",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "亚历山大·麦昆",
-    "definition": "",
-    "source": "YoudaoDict"
-  },
-  "street": {
-    "word": "street",
-    "cefr": "A1",
-    "phonetic": "/striːt/",
-    "zh_explain": "n. 街道，街；马路，车行道；街头，户外（公共场合）；（用于街道名称或地址）…街，…大街",
-    "definition": "a public road in a city or town that has houses and buildings on one side or both sides",
-    "source": "Oxford5000"
-  },
-  "forgive": {
-    "word": "forgive",
-    "cefr": "B2",
-    "phonetic": "/fərˈɡɪv/",
-    "zh_explain": "v. 原谅，宽恕；免除，取消（债务）",
-    "definition": "to stop feeling angry with somebody who has done something to harm, annoy or upset you; to stop feeling angry with yourself",
-    "source": "Oxford5000"
-  },
-  "shame": {
-    "word": "shame",
-    "cefr": "B2",
-    "phonetic": "/ʃeɪm/",
-    "zh_explain": "n. 羞耻，羞愧；羞耻心，羞耻感；令人惋惜的事，让人遗憾的事；耻辱，丢脸；带来耻辱的人（或行为、局面...",
-    "definition": "used to say that something is a cause for feeling sad or disappointed",
-    "source": "Oxford5000"
-  },
-  "claim": {
-    "word": "claim",
-    "cefr": "B1",
-    "phonetic": "/kleɪm/",
-    "zh_explain": "n. 声称，说法；要求，请求权；索赔；债权；（法）权利要求（claim 的复数形式）; v. 要求，...",
-    "definition": "a statement that something is true although it has not been proved and other people may not agree with or believe it",
-    "source": "Oxford5000"
-  },
-  "skin": {
-    "word": "skin",
-    "cefr": "A2",
-    "phonetic": "/skɪn/",
-    "zh_explain": "n. 皮，皮肤；兽皮，皮毛；（水果或蔬菜的）外皮；香肠衣；（液体表面凝结的）薄皮，薄层；（建筑物、飞...",
-    "definition": "the layer of tissue that covers the body",
-    "source": "Oxford5000"
-  },
-  "true": {
-    "word": "true",
-    "cefr": "A1",
-    "phonetic": "/truː/",
-    "zh_explain": "adj. 符合事实的；真实的，实际的；真正的；忠诚的，忠实的；诚然；准确的，逼真的；（曲调）合调的；...",
-    "definition": "connected with facts rather than things that have been invented or guessed",
-    "source": "Oxford5000"
-  },
-  "distress": {
-    "word": "distress",
-    "cefr": "C1",
-    "phonetic": "/dɪˈstres/",
-    "zh_explain": "n. 忧虑，悲伤；贫困；危难，险情；（肉体的）剧痛; v. 使悲伤，使忧虑；使（家具，皮革）有仿磨损...",
-    "definition": "a feeling of great worry or unhappiness; great mental pain",
-    "source": "Oxford5000"
-  },
-  "shing": {
-    "word": "shing",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "n. （建筑，常作复数）木瓦，屋面板，墙面板；（不可数）海边或河边的粗砾，卵石，鹅卵石；砾石滩；（美...",
-    "definition": "",
-    "source": "YoudaoDict"
-  },
-  "soar": {
-    "word": "soar",
-    "cefr": "C1",
-    "phonetic": "/sɔːr/",
-    "zh_explain": "v. （数量、价值、水平、规模等）急升，猛涨；高飞，翱翔；升空，升腾；（精神或希望）高涨；(树木、建...",
-    "definition": "if the value, amount or level of something soars, it rises very quickly",
-    "source": "Oxford5000"
-  },
-  "blue": {
-    "word": "blue",
-    "cefr": "A1",
-    "phonetic": "/bluː/",
-    "zh_explain": "n. （建筑物、机器等的）蓝图，设计图；行动方案，规划；（生物细胞的）模型，（基因的）图谱; v. ...",
-    "definition": "the colour of a clear sky or the sea on a clear day",
-    "source": "Oxford5000"
-  },
-  "hurt": {
-    "word": "hurt",
-    "cefr": "A2",
-    "phonetic": "/hɜːrt/",
-    "zh_explain": "v. 使受伤，使疼痛；感到受伤，感到疼痛；损害；处于困境，手头拮据；伤心; adj. （身体上）受伤...",
-    "definition": "to cause physical pain to somebody/yourself; to injure somebody/yourself",
-    "source": "Oxford5000"
-  },
-  "washington": {
-    "word": "washington",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "n. 华盛顿（美国州名，美国城市名，美国第一任总统，姓氏）",
-    "definition": "",
-    "source": "YoudaoDict"
-  },
-  "bleed": {
-    "word": "bleed",
-    "cefr": "C1",
-    "phonetic": "/bliːd/",
-    "zh_explain": "v. 流血，出血；给……放血；散开，渗开，渗透；榨取（钱财）；（金钱）不断流失，持续损失；抽掉（气体...",
-    "definition": "to lose blood, especially from a wound or an injury",
     "source": "Oxford5000"
   },
   "gown": {
@@ -447,36 +15,20 @@
     "definition": "(noun) A loose, flowing upper garment. | (verb) To dress in a gown, to don or garb with a gown.",
     "source": "FreeDictionaryAPI"
   },
-  "love": {
-    "word": "love",
+  "no": {
+    "word": "no",
     "cefr": "A1",
-    "phonetic": "/lʌv/",
-    "zh_explain": "n. （对家庭成员或挚友的）喜爱，关爱；爱情，恋爱；喜好，喜爱；<英，非正式>（昵称）亲爱的；（用于...",
-    "definition": "a very strong feeling of liking and caring for somebody/something, especially a member of your family or a friend",
+    "phonetic": "/nəʊ/",
+    "zh_explain": "adv. 不，完全不（也常用于比较级前，表示并不、一点也不）; int. （用于否定的回答或陈述）不...",
+    "definition": "not one; not any; not a",
     "source": "Oxford5000"
   },
-  "remind": {
-    "word": "remind",
-    "cefr": "B1",
-    "phonetic": "/rɪˈmaɪnd/",
-    "zh_explain": "v. 提醒，使记起；使想起（remind 的过去式和过去分词）; adj. 被提醒的",
-    "definition": "to help somebody remember something, especially something important that they must do",
-    "source": "Oxford5000"
-  },
-  "the": {
-    "word": "the",
+  "week": {
+    "word": "week",
     "cefr": "A1",
-    "phonetic": "/ðə/",
-    "zh_explain": "art. 这；那; adv. 更加（用于比较级，最高级前）",
-    "definition": "used to refer to somebody/something that has already been mentioned or is easily understood",
-    "source": "Oxford5000"
-  },
-  "would": {
-    "word": "would",
-    "cefr": "A1",
-    "phonetic": "/wʊd/",
-    "zh_explain": "v. 将，将会（will 的过去式，用于转述）；会......（用于提出意见或征求建议时）；会，就（...",
-    "definition": "used in polite offers or invitations",
+    "phonetic": "/wiːk/",
+    "zh_explain": "n. 星期，周；一个星期的时间，一周；一周工作时间，工作周；（除去星期六和星期日的）星期，周；活动周...",
+    "definition": "a period of seven days, either from Monday to Sunday or from Sunday to Saturday",
     "source": "Oxford5000"
   },
   "it": {
@@ -487,340 +39,12 @@
     "definition": "the study and use of electronic processes and equipment to store and send information of all kinds, including words, pictures and numbers (the abbreviation for ‘information technology’) ",
     "source": "Oxford5000"
   },
-  "temptation": {
-    "word": "temptation",
-    "cefr": "",
-    "phonetic": "/tɛmpˈteɪʃən/",
-    "zh_explain": "n. 引诱，诱惑；诱惑人的东西；（魔鬼对耶稣的）引诱（the Temptation）",
-    "definition": "(noun) The act of tempting",
-    "source": "FreeDictionaryAPI"
-  },
-  "missionary": {
-    "word": "missionary",
-    "cefr": "",
-    "phonetic": "/ˈmɪʃən(ə)ɹɪ/",
-    "zh_explain": "n. 传教士（missionary 的复数）",
-    "definition": "(noun) One who is sent on a mission. | (adjective) Relating to a (religious) mission",
-    "source": "FreeDictionaryAPI"
-  },
-  "turn": {
-    "word": "turn",
-    "cefr": "A1",
-    "phonetic": "/tɜːrn/",
-    "zh_explain": "v. 旋转，转动；转身，扭转（身体部位）；翻转；旋动，拧动；翻动（书页）；转向，拐（弯）；（路或河流...",
-    "definition": "to move or make something move around a central point",
-    "source": "Oxford5000"
-  },
-  "for": {
-    "word": "for",
-    "cefr": "A1",
-    "phonetic": "/fər/",
-    "zh_explain": "prep. （表示对象、用途等）给，对；为了，以帮助；为了 （表示目的、用途）；（表示感情的对象）对...",
-    "definition": "used to show who is intended to have or use something or where something is intended to be put",
-    "source": "Oxford5000"
-  },
-  "time": {
-    "word": "time",
-    "cefr": "A1",
-    "phonetic": "/taɪm/",
-    "zh_explain": "prep.  乘以; v.  乘，乘以; adv. 倍；乘，乘以; n. （用于比较）倍",
-    "definition": "what is measured in minutes, hours, days, etc.",
-    "source": "Oxford5000"
-  },
-  "news": {
-    "word": "news",
-    "cefr": "A1",
-    "phonetic": "/nuːz/",
-    "zh_explain": "n. 消息，新情况；新闻（报道）；新闻人物，新闻事件；电视新闻节目（the news）；（用于报纸名...",
-    "definition": "new information about something that has happened recently",
-    "source": "Oxford5000"
-  },
-  "yellow": {
-    "word": "yellow",
-    "cefr": "A1",
-    "phonetic": "/ˈjeləʊ/",
-    "zh_explain": "adj. 黄的，黄色的；黄色人种的，黄皮肤的；<非正式>胆怯的；（新闻报道）夸张失实的，耸人听闻的；...",
-    "definition": "having the colour of lemons or butter",
-    "source": "Oxford5000"
-  },
-  "be": {
-    "word": "be",
-    "cefr": "A1",
-    "phonetic": "/bi/",
-    "zh_explain": "v. 是，有（be 的过去分词）；用于 have been to 结构，去过，到过; n. （Bee...",
-    "definition": "used with a present participle to form progressive tenses",
-    "source": "Oxford5000"
-  },
-  "no": {
-    "word": "no",
-    "cefr": "A1",
-    "phonetic": "/nəʊ/",
-    "zh_explain": "adv. 不，完全不（也常用于比较级前，表示并不、一点也不）; int. （用于否定的回答或陈述）不...",
-    "definition": "not one; not any; not a",
-    "source": "Oxford5000"
-  },
-  "giggle": {
-    "word": "giggle",
-    "cefr": "",
-    "phonetic": "/ˈɡɪɡl/",
-    "zh_explain": "v. 咯咯地笑，傻笑; n. 轻笑，傻笑；<非正式>有趣的人（或事），笑话；止不住的咯咯笑",
-    "definition": "(noun) A high-pitched, silly laugh. | (verb) To laugh gently or in a high-pitched voice; to laugh in a silly or giddy way.",
-    "source": "FreeDictionaryAPI"
-  },
-  "now": {
-    "word": "now",
-    "cefr": "A1",
-    "phonetic": "/naʊ/",
-    "zh_explain": "adv. 现在，此刻；马上，立刻；（用于引起注意或用于转换话题）好了；到现在为止，迄今；这样一来；（...",
-    "definition": "(at) the present time",
-    "source": "Oxford5000"
-  },
-  "find": {
-    "word": "find",
-    "cefr": "A1",
-    "phonetic": "/faɪnd/",
-    "zh_explain": "v. 创办，成立；建造，兴建；根据，以……为基础；熔铸，铸造; adj. 偶然（或意外）发现的；（艺...",
-    "definition": "to discover somebody/something unexpectedly or by chance",
-    "source": "Oxford5000"
-  },
-  "come": {
-    "word": "come",
-    "cefr": "A1",
-    "phonetic": "/kʌm/",
-    "zh_explain": "v. 来；来到，到达；来做，来取；同行，同去；行进（一定距离）来；赶走（某人）；变成，成为；达到，进...",
-    "definition": "to move to or towards a person or place",
-    "source": "Oxford5000"
-  },
-  "and": {
-    "word": "and",
-    "cefr": "A1",
-    "phonetic": "/ənd/",
-    "zh_explain": "conj. （用于并列连接）和，与，及；（表示结果）于是，就；（表示先后）然后，接着；（表示转折）但...",
-    "definition": "also; in addition to",
-    "source": "Oxford5000"
-  },
-  "poison": {
-    "word": "poison",
-    "cefr": "B1",
-    "phonetic": "/ˈpɔɪzn/",
-    "zh_explain": "n. 毒药；有害的思想；恶毒的言辞（或行动）；（化）抑制剂；（物理）中子吸收剂; v. 毒杀；在……...",
-    "definition": "to harm or kill a person or an animal by giving them poison",
-    "source": "Oxford5000"
-  },
-  "oh": {
-    "word": "oh",
-    "cefr": "A1",
-    "phonetic": "/əʊ/",
-    "zh_explain": "int. 哎呀，啊，哦（表示惊讶、恐惧、痛苦、恼怒、高兴等强烈情绪）；哦（引出答话或对刚说过的话作评...",
-    "definition": "used when you are reacting to something that has been said, especially if you did not know it before",
-    "source": "Oxford5000"
-  },
-  "sick": {
-    "word": "sick",
-    "cefr": "A1",
-    "phonetic": "/sɪk/",
-    "zh_explain": "adj. 生病的，患病的；病人的；恶心的，想吐的；不快的，恼怒的；厌倦的，厌烦的；（情感）强烈得令人...",
-    "definition": "physically or mentally ill",
-    "source": "Oxford5000"
-  },
-  "every": {
-    "word": "every",
-    "cefr": "A1",
-    "phonetic": "/ˈevri/",
-    "zh_explain": "det. 每个，每一；每……之中的；每隔，每逢（表频率）；所有可能的，完全可能的; 【名】 （Eve...",
-    "definition": "used with singular nouns to refer to all the members of a group of things or people",
-    "source": "Oxford5000"
-  },
-  "settle": {
-    "word": "settle",
-    "cefr": "B2",
-    "phonetic": "/ˈsetl/",
-    "zh_explain": "adj. 定居的，稳定的；习惯的，舒适自在的；有人居住的；决定的，定下的; v. 解决，结束（纠纷）...",
-    "definition": "to put an end to an argument or a disagreement",
-    "source": "Oxford5000"
-  },
-  "when": {
-    "word": "when",
-    "cefr": "A1",
-    "phonetic": "/wen/",
-    "zh_explain": "adv. 什么时候；什么情况下；什么场合下；（用于时间的表达方式之后）在那时，其时；当时，当场; p...",
-    "definition": "what/which time",
-    "source": "Oxford5000"
-  },
-  "room": {
-    "word": "room",
-    "cefr": "A1",
-    "phonetic": "/ruːm/",
-    "zh_explain": "n. 房间，室；客房；<英，旧>（租用的）住所，寓所（rooms）；空间，地方；机会， 余地；房间里...",
-    "definition": "a part of a building that has its own walls, floor and ceiling and is usually used for a particular purpose",
-    "source": "Oxford5000"
-  },
-  "heart": {
-    "word": "heart",
-    "cefr": "A2",
-    "phonetic": "/hɑːrt/",
-    "zh_explain": "n. 心脏（heart 的复数）；内心，感情；中心，核心；同情心，爱心；心形物（heart 的复数）...",
-    "definition": "the organ in the chest that sends blood around the body, usually on the left in humans",
-    "source": "Oxford5000"
-  },
-  "someone": {
-    "word": "someone",
-    "cefr": "A1",
-    "phonetic": "/ˈsʌmwʌn/",
-    "zh_explain": "pron. 有人，某人；重要人物",
-    "definition": "a person who is not known or mentioned by name",
-    "source": "Oxford5000"
-  },
-  "?": {
-    "word": "?",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "struggle; strive hard; contend",
-    "definition": "",
-    "source": ""
-  },
-  "uninvited": {
-    "word": "uninvited",
-    "cefr": "",
-    "phonetic": "",
-    "zh_explain": "adj. 未被邀请的，不请自来的；未经请求的，不受欢迎的",
-    "definition": "(adjective) Not invited",
-    "source": "FreeDictionaryAPI"
-  },
-  "down": {
-    "word": "down",
-    "cefr": "A1",
-    "phonetic": "/daʊn/",
-    "zh_explain": "adv. 朝下，向下；（坐）下，（躺）下；倒，垮，塌；（写）下，（记）下；在下方，在低处；在南部，向...",
-    "definition": "to or at a lower place or position",
-    "source": "Oxford5000"
-  },
-  "mister": {
-    "word": "mister",
-    "cefr": "",
-    "phonetic": "[ˈmɪstə(ɹ)]",
-    "zh_explain": "n. 先生；平民; vt. 称……先生",
-    "definition": "(noun) A title conferred on an adult male, usually when the name is unknown. Also used as a term of address, often by a parent to a young child. | (verb) To address by the title of \"mister\".",
-    "source": "FreeDictionaryAPI"
-  },
-  "scale": {
-    "word": "scale",
-    "cefr": "B2",
-    "phonetic": "/skeɪl/",
-    "zh_explain": "adj. 有鳞的；有鳞状斑点的；已去鳞的；（房屋）鳞次栉比的; v. （scale 的过去式和过去分...",
-    "definition": "the size or extent of something, especially when compared with something else",
-    "source": "Oxford5000"
-  },
-  "over": {
-    "word": "over",
-    "cefr": "A1",
-    "phonetic": "/ˈəʊvər/",
-    "zh_explain": "adv. 向下，倒下；翻过，翻转；越过；超过，以上；完全覆盖；在上方；剩下，余下；再，又；改变，掉换...",
-    "definition": "resting on the surface of somebody/something and partly or completely covering them/it",
-    "source": "Oxford5000"
-  },
-  "such": {
-    "word": "such",
-    "cefr": "A2",
-    "phonetic": "/sʌtʃ/",
-    "zh_explain": "det. 如此的，这等的；如此（……以致）；这种的，那样的; pron. 这种人（或事物），这类的；...",
-    "definition": "used to emphasize the great degree of something",
-    "source": "Oxford5000"
-  },
-  "speak": {
-    "word": "speak",
-    "cefr": "A1",
-    "phonetic": "/spiːk/",
-    "zh_explain": "v. 谈话，交谈；说，讲述；（会）讲（某种语言）；发言，演讲；（不用言语）表明，显示；代表……讲话，...",
-    "definition": "to talk to somebody about something; to have a conversation with somebody",
-    "source": "Oxford5000"
-  },
-  "staircase": {
-    "word": "staircase",
-    "cefr": "",
-    "phonetic": "/ˈstɛɹˌkeɪs/",
-    "zh_explain": "n. 楼梯；<英>（尤指中小学和大学建筑物中的）楼梯间",
-    "definition": "(noun) A flight of stairs; a stairway. | (verb) To modify (a signal, a graph, etc.) so as to reduce a smooth curve to a series of discrete steps.",
-    "source": "FreeDictionaryAPI"
-  },
-  "bleak": {
-    "word": "bleak",
-    "cefr": "",
-    "phonetic": "/bliːk/",
-    "zh_explain": "adj. 不乐观的，无望的；无遮掩的，荒凉的；阴冷的，寒冷的；沮丧的，阴郁的；（人或其表情）冷漠的，...",
-    "definition": "(adjective) Without color; pale; pallid.",
-    "source": "FreeDictionaryAPI"
-  },
-  "do": {
-    "word": "do",
-    "cefr": "A1",
-    "phonetic": "/də/",
-    "zh_explain": "adj. 完成的；煮熟的；不再发生的；为社会所接受的，得体的；上当受骗的；筋疲力尽的; int. 行...",
-    "definition": "used before a full verb to form negative sentences and questions",
-    "source": "Oxford5000"
-  },
-  "sunday": {
-    "word": "sunday",
-    "cefr": "A1",
-    "phonetic": "/ˈsʌndeɪ/",
-    "zh_explain": "n. 星期日，礼拜日，星期天；（作定语）星期日的，与星期日有关的",
-    "definition": "the day of the week after Saturday and before Monday, thought of as either the first or the last day of the week",
-    "source": "Oxford5000"
-  },
-  "that": {
-    "word": "that",
-    "cefr": "A1",
-    "phonetic": "/ðæt/",
-    "zh_explain": "det. 那，那个；那，那种; pron. 那，那个；那，那种；（非正式，用于 that's tha...",
-    "definition": "used for referring to a person or thing that is not near the speaker, or not as near to the speaker as another",
-    "source": "Oxford5000"
-  },
-  "mouthpiece": {
-    "word": "mouthpiece",
-    "cefr": "",
-    "phonetic": "/ˈmaʊθˌpiːs/",
-    "zh_explain": "n. 喉舌；代言人；送话口",
-    "definition": "(noun) A part of any device that functions in or near the mouth, especially:",
-    "source": "FreeDictionaryAPI"
-  },
-  "go": {
-    "word": "go",
-    "cefr": "A1",
-    "phonetic": "/ɡəʊ/",
-    "zh_explain": "v. 去，走；参加；可能要，打算做；移动，行走；在移动中做；发出（某种声音），做某个动作；离开；（为...",
-    "definition": "to move or travel from one place to another",
-    "source": "Oxford5000"
-  },
-  "worship": {
-    "word": "worship",
-    "cefr": "C1",
-    "phonetic": "/ˈwɜːrʃɪp/",
-    "zh_explain": "v. 敬奉（神）；爱慕，崇拜; n. 敬神，拜神；崇拜，爱慕；<英> 阁下（对地位高的人的尊称）",
-    "definition": "the practice of showing respect for God or a god, by saying prayers, singing with others, etc.; a ceremony for this",
-    "source": "Oxford5000"
-  },
   "mountain": {
     "word": "mountain",
     "cefr": "A1",
     "phonetic": "/ˈmaʊntn/",
     "zh_explain": "n. 山脉，群山，山岳（mountain 的复数）；山区（the mountains）；（非正式）大...",
     "definition": "a very high hill, often with rocks near the top",
-    "source": "Oxford5000"
-  },
-  "roll": {
-    "word": "roll",
-    "cefr": "B1",
-    "phonetic": "/rəʊl/",
-    "zh_explain": "v. （使）翻滚，滚动；（使）翻身，翻转；行驶，开动；（机器）转动，运转；（液体）滚落，滑落；使……...",
-    "definition": "a small loaf of bread for one person",
-    "source": "Oxford5000"
-  },
-  "then": {
-    "word": "then",
-    "cefr": "A1",
-    "phonetic": "/ðen/",
-    "zh_explain": "adv. （指过去）当时，（指将来）到那时；接下来，然后；因此，既然如此；另外，还有；总之；（表示交...",
-    "definition": "used to refer to a particular time in the past or future",
     "source": "Oxford5000"
   },
   "startin": {
@@ -839,60 +63,12 @@
     "definition": "not securely fixed where it should be; able to become separated from something",
     "source": "Oxford5000"
   },
-  "outskirt": {
-    "word": "outskirt",
-    "cefr": "",
-    "phonetic": "/ˈaʊtskɜːt/",
-    "zh_explain": "n. 市郊，郊区",
-    "definition": "(noun) A more remote part of a town or city; the periphery, environs; a suburb. | (verb) To surround as an outskirt.",
-    "source": "FreeDictionaryAPI"
-  },
-  "else": {
-    "word": "else",
+  "would": {
+    "word": "would",
     "cefr": "A1",
-    "phonetic": "/els/",
-    "zh_explain": "adv. 此外，其他；否则，要不然; adj. 其他的，另外的; 【名】 （Else）（英）埃尔斯，...",
-    "definition": "in addition to something already mentioned",
-    "source": "Oxford5000"
-  },
-  "week": {
-    "word": "week",
-    "cefr": "A1",
-    "phonetic": "/wiːk/",
-    "zh_explain": "n. 星期，周；一个星期的时间，一周；一周工作时间，工作周；（除去星期六和星期日的）星期，周；活动周...",
-    "definition": "a period of seven days, either from Monday to Sunday or from Sunday to Saturday",
-    "source": "Oxford5000"
-  },
-  "night": {
-    "word": "night",
-    "cefr": "A1",
-    "phonetic": "/naɪt/",
-    "zh_explain": "n. 噩梦；可怕的经历，很难对付的人（或情形）",
-    "definition": "the time between one day and the next when it is dark, when people usually sleep",
-    "source": "Oxford5000"
-  },
-  "they": {
-    "word": "they",
-    "cefr": "A1",
-    "phonetic": "/ðeɪ/",
-    "zh_explain": "pron. 第三人称复数主格代词：他们（男性或男女混合群体），她们（全女性群体），它们（动物、事物等...",
-    "definition": "people, animals or things that have already been mentioned or are easily identified",
-    "source": "Oxford5000"
-  },
-  "you": {
-    "word": "you",
-    "cefr": "A1",
-    "phonetic": "/jə/",
-    "zh_explain": "pron. 你；你们；（口语或非正式书面语）泛指任何人; n. （You）人名；（柬）尤；（东南亚国...",
-    "definition": "used as the subject or object of a verb or after a preposition to refer to the person or people being spoken or written to",
-    "source": "Oxford5000"
-  },
-  "beg": {
-    "word": "beg",
-    "cefr": "B2",
-    "phonetic": "/beɡ/",
-    "zh_explain": "v. （beg 的过去式和过去分词）请求，乞求，恳求；行乞，乞讨；（指狗）用后腿站立、举起前爪作乞求...",
-    "definition": "to ask somebody for something especially in an anxious way because you want or need it very much",
+    "phonetic": "/wʊd/",
+    "zh_explain": "v. 将，将会（will 的过去式，用于转述）；会......（用于提出意见或征求建议时）；会，就（...",
+    "definition": "used in polite offers or invitations",
     "source": "Oxford5000"
   },
   "clermont": {
@@ -903,6 +79,374 @@
     "definition": "",
     "source": "YoudaoDict"
   },
+  "washington": {
+    "word": "washington",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "n. 华盛顿（美国州名，美国城市名，美国第一任总统，姓氏）",
+    "definition": "",
+    "source": "YoudaoDict"
+  },
+  "the": {
+    "word": "the",
+    "cefr": "A1",
+    "phonetic": "/ðə/",
+    "zh_explain": "art. 这；那; adv. 更加（用于比较级，最高级前）",
+    "definition": "used to refer to somebody/something that has already been mentioned or is easily understood",
+    "source": "Oxford5000"
+  },
+  "love": {
+    "word": "love",
+    "cefr": "A1",
+    "phonetic": "/lʌv/",
+    "zh_explain": "n. （对家庭成员或挚友的）喜爱，关爱；爱情，恋爱；喜好，喜爱；<英，非正式>（昵称）亲爱的；（用于...",
+    "definition": "a very strong feeling of liking and caring for somebody/something, especially a member of your family or a friend",
+    "source": "Oxford5000"
+  },
+  "sick": {
+    "word": "sick",
+    "cefr": "A1",
+    "phonetic": "/sɪk/",
+    "zh_explain": "adj. 生病的，患病的；病人的；恶心的，想吐的；不快的，恼怒的；厌倦的，厌烦的；（情感）强烈得令人...",
+    "definition": "physically or mentally ill",
+    "source": "Oxford5000"
+  },
+  "find": {
+    "word": "find",
+    "cefr": "A1",
+    "phonetic": "/faɪnd/",
+    "zh_explain": "v. 创办，成立；建造，兴建；根据，以……为基础；熔铸，铸造; adj. 偶然（或意外）发现的；（艺...",
+    "definition": "to discover somebody/something unexpectedly or by chance",
+    "source": "Oxford5000"
+  },
+  "soar": {
+    "word": "soar",
+    "cefr": "C1",
+    "phonetic": "/sɔːr/",
+    "zh_explain": "v. （数量、价值、水平、规模等）急升，猛涨；高飞，翱翔；升空，升腾；（精神或希望）高涨；(树木、建...",
+    "definition": "if the value, amount or level of something soars, it rises very quickly",
+    "source": "Oxford5000"
+  },
+  "then": {
+    "word": "then",
+    "cefr": "A1",
+    "phonetic": "/ðen/",
+    "zh_explain": "adv. （指过去）当时，（指将来）到那时；接下来，然后；因此，既然如此；另外，还有；总之；（表示交...",
+    "definition": "used to refer to a particular time in the past or future",
+    "source": "Oxford5000"
+  },
+  "someone": {
+    "word": "someone",
+    "cefr": "A1",
+    "phonetic": "/ˈsʌmwʌn/",
+    "zh_explain": "pron. 有人，某人；重要人物",
+    "definition": "a person who is not known or mentioned by name",
+    "source": "Oxford5000"
+  },
+  "yellow": {
+    "word": "yellow",
+    "cefr": "A1",
+    "phonetic": "/ˈjeləʊ/",
+    "zh_explain": "adj. 黄的，黄色的；黄色人种的，黄皮肤的；<非正式>胆怯的；（新闻报道）夸张失实的，耸人听闻的；...",
+    "definition": "having the colour of lemons or butter",
+    "source": "Oxford5000"
+  },
+  "be": {
+    "word": "be",
+    "cefr": "A1",
+    "phonetic": "/bi/",
+    "zh_explain": "v. 是，有（be 的过去分词）；用于 have been to 结构，去过，到过; n. （Bee...",
+    "definition": "used with a present participle to form progressive tenses",
+    "source": "Oxford5000"
+  },
+  "heart": {
+    "word": "heart",
+    "cefr": "A2",
+    "phonetic": "/hɑːrt/",
+    "zh_explain": "n. 心脏（heart 的复数）；内心，感情；中心，核心；同情心，爱心；心形物（heart 的复数）...",
+    "definition": "the organ in the chest that sends blood around the body, usually on the left in humans",
+    "source": "Oxford5000"
+  },
+  "every": {
+    "word": "every",
+    "cefr": "A1",
+    "phonetic": "/ˈevri/",
+    "zh_explain": "det. 每个，每一；每……之中的；每隔，每逢（表频率）；所有可能的，完全可能的; 【名】 （Eve...",
+    "definition": "used with singular nouns to refer to all the members of a group of things or people",
+    "source": "Oxford5000"
+  },
+  "now": {
+    "word": "now",
+    "cefr": "A1",
+    "phonetic": "/naʊ/",
+    "zh_explain": "adv. 现在，此刻；马上，立刻；（用于引起注意或用于转换话题）好了；到现在为止，迄今；这样一来；（...",
+    "definition": "(at) the present time",
+    "source": "Oxford5000"
+  },
+  "speak": {
+    "word": "speak",
+    "cefr": "A1",
+    "phonetic": "/spiːk/",
+    "zh_explain": "v. 谈话，交谈；说，讲述；（会）讲（某种语言）；发言，演讲；（不用言语）表明，显示；代表……讲话，...",
+    "definition": "to talk to somebody about something; to have a conversation with somebody",
+    "source": "Oxford5000"
+  },
+  "mister": {
+    "word": "mister",
+    "cefr": "",
+    "phonetic": "[ˈmɪstə(ɹ)]",
+    "zh_explain": "n. 先生；平民; vt. 称……先生",
+    "definition": "(noun) A title conferred on an adult male, usually when the name is unknown. Also used as a term of address, often by a parent to a young child. | (verb) To address by the title of \"mister\".",
+    "source": "FreeDictionaryAPI"
+  },
+  "roll": {
+    "word": "roll",
+    "cefr": "B1",
+    "phonetic": "/rəʊl/",
+    "zh_explain": "v. （使）翻滚，滚动；（使）翻身，翻转；行驶，开动；（机器）转动，运转；（液体）滚落，滑落；使……...",
+    "definition": "a small loaf of bread for one person",
+    "source": "Oxford5000"
+  },
+  "mercer": {
+    "word": "mercer",
+    "cefr": "",
+    "phonetic": "/ˈmɚsɚ/",
+    "zh_explain": "",
+    "definition": "(noun) A merchant dealing in fabrics and textiles, especially silks and other fine cloths.",
+    "source": "FreeDictionaryAPI"
+  },
+  "secretary": {
+    "word": "secretary",
+    "cefr": "A2",
+    "phonetic": "/ˈsekrəteri/",
+    "zh_explain": "n. 秘书；书记员，干事；部长，大臣；（英国大使、大臣的）助理",
+    "definition": "a person who works in an office, working for another person, dealing with mail and phone calls, keeping records, arranging meetings with people, etc.",
+    "source": "Oxford5000"
+  },
+  "turn": {
+    "word": "turn",
+    "cefr": "A1",
+    "phonetic": "/tɜːrn/",
+    "zh_explain": "v. 旋转，转动；转身，扭转（身体部位）；翻转；旋动，拧动；翻动（书页）；转向，拐（弯）；（路或河流...",
+    "definition": "to move or make something move around a central point",
+    "source": "Oxford5000"
+  },
+  "beg": {
+    "word": "beg",
+    "cefr": "B2",
+    "phonetic": "/beɡ/",
+    "zh_explain": "v. （beg 的过去式和过去分词）请求，乞求，恳求；行乞，乞讨；（指狗）用后腿站立、举起前爪作乞求...",
+    "definition": "to ask somebody for something especially in an anxious way because you want or need it very much",
+    "source": "Oxford5000"
+  },
+  "have": {
+    "word": "have",
+    "cefr": "A1",
+    "phonetic": "/həv/",
+    "zh_explain": "v. 有，拥有，具有；吃；得到；从事；允许；雇用；享有（have 的第三人称单数一般现在时）；（亲属...",
+    "definition": "to own, hold or possess something",
+    "source": "Oxford5000"
+  },
+  "worship": {
+    "word": "worship",
+    "cefr": "C1",
+    "phonetic": "/ˈwɜːrʃɪp/",
+    "zh_explain": "v. 敬奉（神）；爱慕，崇拜; n. 敬神，拜神；崇拜，爱慕；<英> 阁下（对地位高的人的尊称）",
+    "definition": "the practice of showing respect for God or a god, by saying prayers, singing with others, etc.; a ceremony for this",
+    "source": "Oxford5000"
+  },
+  "summer": {
+    "word": "summer",
+    "cefr": "A1",
+    "phonetic": "/ˈsʌmər/",
+    "zh_explain": "n. 夏天，夏季；<文>年，岁；（建筑）大梁；（天文）从夏至到秋分这段时期；全盛期; v. （在某地...",
+    "definition": "the warmest season of the year, coming between spring and autumn",
+    "source": "Oxford5000"
+  },
+  "shame": {
+    "word": "shame",
+    "cefr": "B2",
+    "phonetic": "/ʃeɪm/",
+    "zh_explain": "n. 羞耻，羞愧；羞耻心，羞耻感；令人惋惜的事，让人遗憾的事；耻辱，丢脸；带来耻辱的人（或行为、局面...",
+    "definition": "used to say that something is a cause for feeling sad or disappointed",
+    "source": "Oxford5000"
+  },
+  ",": {
+    "word": ",",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "",
+    "definition": "",
+    "source": ""
+  },
+  "claim": {
+    "word": "claim",
+    "cefr": "B1",
+    "phonetic": "/kleɪm/",
+    "zh_explain": "n. 声称，说法；要求，请求权；索赔；债权；（法）权利要求（claim 的复数形式）; v. 要求，...",
+    "definition": "a statement that something is true although it has not been proved and other people may not agree with or believe it",
+    "source": "Oxford5000"
+  },
+  "and": {
+    "word": "and",
+    "cefr": "A1",
+    "phonetic": "/ənd/",
+    "zh_explain": "conj. （用于并列连接）和，与，及；（表示结果）于是，就；（表示先后）然后，接着；（表示转折）但...",
+    "definition": "also; in addition to",
+    "source": "Oxford5000"
+  },
+  "ball": {
+    "word": "ball",
+    "cefr": "A1",
+    "phonetic": "/bɔːl/",
+    "zh_explain": "n. 气球；热气球；气球状对话框；球形大酒杯；<非正式>蠢人；分期付款中最后一笔数目特大的还款; v...",
+    "definition": "a round object used for throwing, hitting or kicking in games and sports",
+    "source": "Oxford5000"
+  },
+  "blue": {
+    "word": "blue",
+    "cefr": "A1",
+    "phonetic": "/bluː/",
+    "zh_explain": "n. （建筑物、机器等的）蓝图，设计图；行动方案，规划；（生物细胞的）模型，（基因的）图谱; v. ...",
+    "definition": "the colour of a clear sky or the sea on a clear day",
+    "source": "Oxford5000"
+  },
+  "fresh": {
+    "word": "fresh",
+    "cefr": "A2",
+    "phonetic": "/freʃ/",
+    "zh_explain": "adj. 新鲜的；新近的，刚经历的；新的，不同的；新颖的，独创的；清新的，清爽的；（水）淡的，无盐的...",
+    "definition": "recently produced or picked and not frozen, dried or preserved in tins or cans",
+    "source": "Oxford5000"
+  },
+  "get": {
+    "word": "get",
+    "cefr": "A1",
+    "phonetic": "/ɡet/",
+    "zh_explain": "v. get 的现在分词：得到，获得；收到；买到；挣得；变得（后接形容词或比较级，表示逐渐变化）; ...",
+    "definition": "to receive something",
+    "source": "Oxford5000"
+  },
+  "over": {
+    "word": "over",
+    "cefr": "A1",
+    "phonetic": "/ˈəʊvər/",
+    "zh_explain": "adv. 向下，倒下；翻过，翻转；越过；超过，以上；完全覆盖；在上方；剩下，余下；再，又；改变，掉换...",
+    "definition": "resting on the surface of somebody/something and partly or completely covering them/it",
+    "source": "Oxford5000"
+  },
+  "stupid": {
+    "word": "stupid",
+    "cefr": "A2",
+    "phonetic": "/ˈstuːpɪd/",
+    "zh_explain": "adj. 笨的，傻的，脑子不好使的；欠考虑的，糊涂的；（用以加强语气）讨厌的，恼人的，无聊的；（因醉...",
+    "definition": "showing a lack of thought or good judgement",
+    "source": "Oxford5000"
+  },
+  "hurt": {
+    "word": "hurt",
+    "cefr": "A2",
+    "phonetic": "/hɜːrt/",
+    "zh_explain": "v. 使受伤，使疼痛；感到受伤，感到疼痛；损害；处于困境，手头拮据；伤心; adj. （身体上）受伤...",
+    "definition": "to cause physical pain to somebody/yourself; to injure somebody/yourself",
+    "source": "Oxford5000"
+  },
+  "hear": {
+    "word": "hear",
+    "cefr": "A1",
+    "phonetic": "/hɪr/",
+    "zh_explain": "v. 听到（hear 的过去式和过去分词）；闻知; n. （Heard）人名；（英）赫德",
+    "definition": "to be aware of sounds with your ears",
+    "source": "Oxford5000"
+  },
+  "forgive": {
+    "word": "forgive",
+    "cefr": "B2",
+    "phonetic": "/fərˈɡɪv/",
+    "zh_explain": "v. 原谅，宽恕；免除，取消（债务）",
+    "definition": "to stop feeling angry with somebody who has done something to harm, annoy or upset you; to stop feeling angry with yourself",
+    "source": "Oxford5000"
+  },
+  "you": {
+    "word": "you",
+    "cefr": "A1",
+    "phonetic": "/jə/",
+    "zh_explain": "pron. 你；你们；（口语或非正式书面语）泛指任何人; n. （You）人名；（柬）尤；（东南亚国...",
+    "definition": "used as the subject or object of a verb or after a preposition to refer to the person or people being spoken or written to",
+    "source": "Oxford5000"
+  },
+  "young": {
+    "word": "young",
+    "cefr": "A1",
+    "phonetic": "/jʌŋ/",
+    "zh_explain": "adj. 幼小的，年轻的；存在不久的，新成立的；（显得）年轻的，（显得）岁数不大的；适合年轻人的；由...",
+    "definition": "having lived or existed for only a short time; not fully developed",
+    "source": "Oxford5000"
+  },
+  "poison": {
+    "word": "poison",
+    "cefr": "B1",
+    "phonetic": "/ˈpɔɪzn/",
+    "zh_explain": "n. 毒药；有害的思想；恶毒的言辞（或行动）；（化）抑制剂；（物理）中子吸收剂; v. 毒杀；在……...",
+    "definition": "to harm or kill a person or an animal by giving them poison",
+    "source": "Oxford5000"
+  },
+  "?": {
+    "word": "?",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "struggle; strive hard; contend",
+    "definition": "",
+    "source": ""
+  },
+  "hoped": {
+    "word": "hoped",
+    "cefr": "",
+    "phonetic": "/hɒp/",
+    "zh_explain": "v. 希望（hope 的过去式和过去分词）",
+    "definition": "(noun) A short jump. | (verb) To jump a short distance.",
+    "source": "FreeDictionaryAPI"
+  },
+  "jefferson": {
+    "word": "jefferson",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "n. 杰弗逊（姓氏）",
+    "definition": "",
+    "source": ""
+  },
+  "remind": {
+    "word": "remind",
+    "cefr": "B1",
+    "phonetic": "/rɪˈmaɪnd/",
+    "zh_explain": "v. 提醒，使记起；使想起（remind 的过去式和过去分词）; adj. 被提醒的",
+    "definition": "to help somebody remember something, especially something important that they must do",
+    "source": "Oxford5000"
+  },
+  "down": {
+    "word": "down",
+    "cefr": "A1",
+    "phonetic": "/daʊn/",
+    "zh_explain": "adv. 朝下，向下；（坐）下，（躺）下；倒，垮，塌；（写）下，（记）下；在下方，在低处；在南部，向...",
+    "definition": "to or at a lower place or position",
+    "source": "Oxford5000"
+  },
+  "out": {
+    "word": "out",
+    "cefr": "A1",
+    "phonetic": "/aʊt/",
+    "zh_explain": "adv. 出现；向外；在室外；出狱；遥远地；出海；退潮；指离球门线或终点线的距离；在公共娱乐场所；公...",
+    "definition": "away from the inside of a place or thing",
+    "source": "Oxford5000"
+  },
+  "room": {
+    "word": "room",
+    "cefr": "A1",
+    "phonetic": "/ruːm/",
+    "zh_explain": "n. 房间，室；客房；<英，旧>（租用的）住所，寓所（rooms）；空间，地方；机会， 余地；房间里...",
+    "definition": "a part of a building that has its own walls, floor and ceiling and is usually used for a particular purpose",
+    "source": "Oxford5000"
+  },
   "faithful": {
     "word": "faithful",
     "cefr": "",
@@ -911,12 +455,516 @@
     "definition": "(noun) (in the plural) The practicing members of a religion or followers of a cause. | (adjective) Loyal; adhering firmly to person or cause.",
     "source": "FreeDictionaryAPI"
   },
+  "more": {
+    "word": "more",
+    "cefr": "A1",
+    "phonetic": "/ˈmeni/",
+    "zh_explain": "det. （数、量等）更多的，更大的（much、a lot of 和 many 的比较级）；另外的，...",
+    "definition": "used with plural nouns and verbs, especially in negative sentences or in more formal English, to mean ‘a large number of’. Also used in questions to ask about the size of a number, and with ‘as’, ‘so’ and ‘too’.",
+    "source": "Oxford5000"
+  },
+  "take": {
+    "word": "take",
+    "cefr": "A1",
+    "phonetic": "/teɪk/",
+    "zh_explain": "v. take 的过去式；拿，取；接受；选择；花费（时间）",
+    "definition": "to carry or move something from one place to another",
+    "source": "Oxford5000"
+  },
+  "street": {
+    "word": "street",
+    "cefr": "A1",
+    "phonetic": "/striːt/",
+    "zh_explain": "n. 街道，街；马路，车行道；街头，户外（公共场合）；（用于街道名称或地址）…街，…大街",
+    "definition": "a public road in a city or town that has houses and buildings on one side or both sides",
+    "source": "Oxford5000"
+  },
+  "bleed": {
+    "word": "bleed",
+    "cefr": "C1",
+    "phonetic": "/bliːd/",
+    "zh_explain": "v. 流血，出血；给……放血；散开，渗开，渗透；榨取（钱财）；（金钱）不断流失，持续损失；抽掉（气体...",
+    "definition": "to lose blood, especially from a wound or an injury",
+    "source": "Oxford5000"
+  },
+  "missionary": {
+    "word": "missionary",
+    "cefr": "",
+    "phonetic": "/ˈmɪʃən(ə)ɹɪ/",
+    "zh_explain": "n. 传教士（missionary 的复数）",
+    "definition": "(noun) One who is sent on a mission. | (adjective) Relating to a (religious) mission",
+    "source": "FreeDictionaryAPI"
+  },
+  "giggle": {
+    "word": "giggle",
+    "cefr": "",
+    "phonetic": "/ˈɡɪɡl/",
+    "zh_explain": "v. 咯咯地笑，傻笑; n. 轻笑，傻笑；<非正式>有趣的人（或事），笑话；止不住的咯咯笑",
+    "definition": "(noun) A high-pitched, silly laugh. | (verb) To laugh gently or in a high-pitched voice; to laugh in a silly or giddy way.",
+    "source": "FreeDictionaryAPI"
+  },
+  "climb": {
+    "word": "climb",
+    "cefr": "B1",
+    "phonetic": "/klaɪm/",
+    "zh_explain": "vt. 攀登，爬（climb 的过去式及过去分词）; vi. 攀登，爬；（飞机、太阳等）爬升；（价格...",
+    "definition": "an act of climbing up a mountain, rock or large number of steps; a period of time spent climbing",
+    "source": "Oxford5000"
+  },
+  "shing": {
+    "word": "shing",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "n. （建筑，常作复数）木瓦，屋面板，墙面板；（不可数）海边或河边的粗砾，卵石，鹅卵石；砾石滩；（美...",
+    "definition": "",
+    "source": "YoudaoDict"
+  },
   "what": {
     "word": "what",
     "cefr": "A1",
     "phonetic": "/wʌt/",
     "zh_explain": "det. 什么，什么样的；（指数量的全部）所……的；全部的，所有的；多么（好或坏）的，何等的; pr...",
     "definition": "used in questions to ask for particular information about somebody/something",
+    "source": "Oxford5000"
+  },
+  "congress": {
+    "word": "congress",
+    "cefr": "",
+    "phonetic": "/ˈkɒŋˌɡɹɛs/",
+    "zh_explain": "n. 国会，议会；代表大会；美国国会（Congress）",
+    "definition": "(noun) A coming together of two or more people; a meeting. | (verb) To assemble together.",
+    "source": "FreeDictionaryAPI"
+  },
+  "time": {
+    "word": "time",
+    "cefr": "A1",
+    "phonetic": "/taɪm/",
+    "zh_explain": "prep.  乘以; v.  乘，乘以; adv. 倍；乘，乘以; n. （用于比较）倍",
+    "definition": "what is measured in minutes, hours, days, etc.",
+    "source": "Oxford5000"
+  },
+  "bleak": {
+    "word": "bleak",
+    "cefr": "",
+    "phonetic": "/bliːk/",
+    "zh_explain": "adj. 不乐观的，无望的；无遮掩的，荒凉的；阴冷的，寒冷的；沮丧的，阴郁的；（人或其表情）冷漠的，...",
+    "definition": "(adjective) Without color; pale; pallid.",
+    "source": "FreeDictionaryAPI"
+  },
+  "absolute": {
+    "word": "absolute",
+    "cefr": "B2",
+    "phonetic": "/ˈæbsəluːt/",
+    "zh_explain": "绝对; 绝对真理（absolute 的复数）",
+    "definition": "total and complete",
+    "source": "Oxford5000"
+  },
+  "each": {
+    "word": "each",
+    "cefr": "A1",
+    "phonetic": "/iːtʃ/",
+    "zh_explain": "det. 每，各，每一; pron. 每个，各个; adj. 每个的，各自的; adv. 给每个，对...",
+    "definition": "used to refer to every one of two or more people or things, when you are thinking about them separately",
+    "source": "Oxford5000"
+  },
+  "go": {
+    "word": "go",
+    "cefr": "A1",
+    "phonetic": "/ɡəʊ/",
+    "zh_explain": "v. 去，走；参加；可能要，打算做；移动，行走；在移动中做；发出（某种声音），做某个动作；离开；（为...",
+    "definition": "to move or travel from one place to another",
+    "source": "Oxford5000"
+  },
+  "mouthpiece": {
+    "word": "mouthpiece",
+    "cefr": "",
+    "phonetic": "/ˈmaʊθˌpiːs/",
+    "zh_explain": "n. 喉舌；代言人；送话口",
+    "definition": "(noun) A part of any device that functions in or near the mouth, especially:",
+    "source": "FreeDictionaryAPI"
+  },
+  "when": {
+    "word": "when",
+    "cefr": "A1",
+    "phonetic": "/wen/",
+    "zh_explain": "adv. 什么时候；什么情况下；什么场合下；（用于时间的表达方式之后）在那时，其时；当时，当场; p...",
+    "definition": "what/which time",
+    "source": "Oxford5000"
+  },
+  "ever": {
+    "word": "ever",
+    "cefr": "A1",
+    "phonetic": "/ˈevər/",
+    "zh_explain": "adv. 曾经，从来，在任何时候；一直，始终；越来越，愈发；究竟，到底；非常，确实; 【名】 （Ev...",
+    "definition": "used in negative sentences and questions, or sentences with if to mean ‘at any time’",
+    "source": "Oxford5000"
+  },
+  "news": {
+    "word": "news",
+    "cefr": "A1",
+    "phonetic": "/nuːz/",
+    "zh_explain": "n. 消息，新情况；新闻（报道）；新闻人物，新闻事件；电视新闻节目（the news）；（用于报纸名...",
+    "definition": "new information about something that has happened recently",
+    "source": "Oxford5000"
+  },
+  "mornin": {
+    "word": "mornin",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "n. 早晨，上午，早上；黎明，破晓，清早；初期，开端（多用于文学或比喻）",
+    "definition": "",
+    "source": ""
+  },
+  "merciless": {
+    "word": "merciless",
+    "cefr": "",
+    "phonetic": "/ˈmɜːsɪləs/",
+    "zh_explain": "adj. 残忍的，无慈悲心的，冷酷无情的",
+    "definition": "(adjective) Showing no mercy; cruel and pitiless.",
+    "source": "FreeDictionaryAPI"
+  },
+  "i": {
+    "word": "i",
+    "cefr": "A1",
+    "phonetic": "/aɪ/",
+    "zh_explain": "pron. 我（宾格）; n. 自我；极端自私的人；自我的一部分",
+    "definition": "used as the subject of a verb when the speaker or writer is referring to himself/herself",
+    "source": "Oxford5000"
+  },
+  "scale": {
+    "word": "scale",
+    "cefr": "B2",
+    "phonetic": "/skeɪl/",
+    "zh_explain": "adj. 有鳞的；有鳞状斑点的；已去鳞的；（房屋）鳞次栉比的; v. （scale 的过去式和过去分...",
+    "definition": "the size or extent of something, especially when compared with something else",
+    "source": "Oxford5000"
+  },
+  "outta": {
+    "word": "outta",
+    "cefr": "",
+    "phonetic": "/ˈʌʊɾə/",
+    "zh_explain": "prep. <非正式，非规范>离开；从……里面（同 out of）",
+    "definition": "(preposition) Out of.",
+    "source": "FreeDictionaryAPI"
+  },
+  "so": {
+    "word": "so",
+    "cefr": "A1",
+    "phonetic": "/səʊ/",
+    "zh_explain": "adv. （表程度）如此，这么；也一样（用于倒装）；（口语）那么（引出新话题）；确是如此; conj...",
+    "definition": "used to show the reason for something",
+    "source": "Oxford5000"
+  },
+  "they": {
+    "word": "they",
+    "cefr": "A1",
+    "phonetic": "/ðeɪ/",
+    "zh_explain": "pron. 第三人称复数主格代词：他们（男性或男女混合群体），她们（全女性群体），它们（动物、事物等...",
+    "definition": "people, animals or things that have already been mentioned or are easily identified",
+    "source": "Oxford5000"
+  },
+  "alexander": {
+    "word": "alexander",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "亚历山大·麦昆",
+    "definition": "",
+    "source": "YoudaoDict"
+  },
+  "after": {
+    "word": "after",
+    "cefr": "A1",
+    "phonetic": "/ˈæftər/",
+    "zh_explain": "prep. 在……之后；紧接着；一次接着一次，持续不断地；跟随，在……身后；（按顺序、重要性）在……...",
+    "definition": "later than something; following something in time",
+    "source": "Oxford5000"
+  },
+  "sunday": {
+    "word": "sunday",
+    "cefr": "A1",
+    "phonetic": "/ˈsʌndeɪ/",
+    "zh_explain": "n. 星期日，礼拜日，星期天；（作定语）星期日的，与星期日有关的",
+    "definition": "the day of the week after Saturday and before Monday, thought of as either the first or the last day of the week",
+    "source": "Oxford5000"
+  },
+  "temptation": {
+    "word": "temptation",
+    "cefr": "",
+    "phonetic": "/tɛmpˈteɪʃən/",
+    "zh_explain": "n. 引诱，诱惑；诱惑人的东西；（魔鬼对耶稣的）引诱（the Temptation）",
+    "definition": "(noun) The act of tempting",
+    "source": "FreeDictionaryAPI"
+  },
+  "such": {
+    "word": "such",
+    "cefr": "A2",
+    "phonetic": "/sʌtʃ/",
+    "zh_explain": "det. 如此的，这等的；如此（……以致）；这种的，那样的; pron. 这种人（或事物），这类的；...",
+    "definition": "used to emphasize the great degree of something",
+    "source": "Oxford5000"
+  },
+  "run": {
+    "word": "run",
+    "cefr": "A1",
+    "phonetic": "/rʌn/",
+    "zh_explain": "n. 流水更改：在生产或制造过程中对产品、设计或工艺流程进行的小幅修改或调整，通常可在不停止整条生产...",
+    "definition": "to move using your legs, going faster than when you walk",
+    "source": "Oxford5000"
+  },
+  "true": {
+    "word": "true",
+    "cefr": "A1",
+    "phonetic": "/truː/",
+    "zh_explain": "adj. 符合事实的；真实的，实际的；真正的；忠诚的，忠实的；诚然；准确的，逼真的；（曲调）合调的；...",
+    "definition": "connected with facts rather than things that have been invented or guessed",
+    "source": "Oxford5000"
+  },
+  "up": {
+    "word": "up",
+    "cefr": "A1",
+    "phonetic": "/ʌp/",
+    "zh_explain": "adv. 向上，由低向高；在高处；面朝上，面朝天；从地下到表面，向水面；向北方，朝北方；上，到（更重...",
+    "definition": "to or in a higher position somewhere",
+    "source": "Oxford5000"
+  },
+  "pebble": {
+    "word": "pebble",
+    "cefr": "",
+    "phonetic": "/ˈpɛb.əl/",
+    "zh_explain": "n. pebble 的复数：小圆石，卵石，鹅卵石；（表面处理）粗糙表面，桔皮状表面; v. pebb...",
+    "definition": "(noun) A small stone, especially one rounded by the action of water. | (verb) To pave with pebbles.",
+    "source": "FreeDictionaryAPI"
+  },
+  "burr": {
+    "word": "burr",
+    "cefr": "",
+    "phonetic": "/bɝ/",
+    "zh_explain": "n. （语音学）粗喉音，重浊的 r 音；（植物）芒刺（带刺的种子或果壳）；呼呼声，嗡嗡声；（机械加工...",
+    "definition": "(noun) A sharp, pointy object, such as a sliver or splinter.",
+    "source": "FreeDictionaryAPI"
+  },
+  "crawl": {
+    "word": "crawl",
+    "cefr": "C1",
+    "phonetic": "/krɔːl/",
+    "zh_explain": "v. crawl 的过去式和过去分词：爬行，匍匐前进；缓慢行进，艰难地移动；（非正式）（crawl ...",
+    "definition": "to move forward on your hands and knees or with your body close to the ground",
+    "source": "Oxford5000"
+  },
+  "night": {
+    "word": "night",
+    "cefr": "A1",
+    "phonetic": "/naɪt/",
+    "zh_explain": "n. 噩梦；可怕的经历，很难对付的人（或情形）",
+    "definition": "the time between one day and the next when it is dark, when people usually sleep",
+    "source": "Oxford5000"
+  },
+  "thomas": {
+    "word": "thomas",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "n. 托马斯（男子名）；多马（耶稣十二门徒之一）",
+    "definition": "",
+    "source": "YoudaoDict"
+  },
+  "come": {
+    "word": "come",
+    "cefr": "A1",
+    "phonetic": "/kʌm/",
+    "zh_explain": "v. 来；来到，到达；来做，来取；同行，同去；行进（一定距离）来；赶走（某人）；变成，成为；达到，进...",
+    "definition": "to move to or towards a person or place",
+    "source": "Oxford5000"
+  },
+  "where": {
+    "word": "where",
+    "cefr": "A1",
+    "phonetic": "/wer/",
+    "zh_explain": "adv. 在哪里，去哪儿，从哪里；……的地方，在那里；到什么地步，在哪方面; pron. 哪里; c...",
+    "definition": "in or to what place or situation",
+    "source": "Oxford5000"
+  },
+  "distress": {
+    "word": "distress",
+    "cefr": "C1",
+    "phonetic": "/dɪˈstres/",
+    "zh_explain": "n. 忧虑，悲伤；贫困；危难，险情；（肉体的）剧痛; v. 使悲伤，使忧虑；使（家具，皮革）有仿磨损...",
+    "definition": "a feeling of great worry or unhappiness; great mental pain",
+    "source": "Oxford5000"
+  },
+  "settle": {
+    "word": "settle",
+    "cefr": "B2",
+    "phonetic": "/ˈsetl/",
+    "zh_explain": "adj. 定居的，稳定的；习惯的，舒适自在的；有人居住的；决定的，定下的; v. 解决，结束（纠纷）...",
+    "definition": "to put an end to an argument or a disagreement",
+    "source": "Oxford5000"
+  },
+  "outskirt": {
+    "word": "outskirt",
+    "cefr": "",
+    "phonetic": "/ˈaʊtskɜːt/",
+    "zh_explain": "n. 市郊，郊区",
+    "definition": "(noun) A more remote part of a town or city; the periphery, environs; a suburb. | (verb) To surround as an outskirt.",
+    "source": "FreeDictionaryAPI"
+  },
+  "art": {
+    "word": "art",
+    "cefr": "A1",
+    "phonetic": "/ɑːrt/",
+    "zh_explain": "n. 美术，艺术；艺术品；技术，技巧；人文学科；艺术活动（the arts）; adj. 艺术性的;...",
+    "definition": "the use of the imagination to express ideas or feelings, particularly in painting, drawing or sculpture ",
+    "source": "Oxford5000"
+  },
+  "my": {
+    "word": "my",
+    "cefr": "A1",
+    "phonetic": "/maɪ/",
+    "zh_explain": "pron. 我的; int. 哎呀（表示惊奇等）；喔唷; n. （My）人名；（越）美；（老、柬）米",
+    "definition": "of or belonging to the speaker or writer",
+    "source": "Oxford5000"
+  },
+  "do": {
+    "word": "do",
+    "cefr": "A1",
+    "phonetic": "/də/",
+    "zh_explain": "adj. 完成的；煮熟的；不再发生的；为社会所接受的，得体的；上当受骗的；筋疲力尽的; int. 行...",
+    "definition": "used before a full verb to form negative sentences and questions",
+    "source": "Oxford5000"
+  },
+  "hate": {
+    "word": "hate",
+    "cefr": "A1",
+    "phonetic": "/heɪt/",
+    "zh_explain": "v. 厌恶，不喜欢；仇恨，憎恨；（表示不愿说某事，或客气地请求）不愿，不想; n. 憎恶，憎恨；<非...",
+    "definition": "to dislike somebody/something very much",
+    "source": "Oxford5000"
+  },
+  "fool": {
+    "word": "fool",
+    "cefr": "B2",
+    "phonetic": "/fuːl/",
+    "zh_explain": "n. 傻瓜，笨蛋；<美，非正式>（对某物）有癖好的人，……迷；（旧时宫廷里的）弄臣，小丑；<英>奶油...",
+    "definition": "a person who you think behaves or speaks in a way that lacks intelligence or good judgement",
+    "source": "Oxford5000"
+  },
+  "bind": {
+    "word": "bind",
+    "cefr": "C1",
+    "phonetic": "/baɪnd/",
+    "zh_explain": "adj. 必然的，肯定的；受约束的，有义务的；被……所限制的，被……所束缚的；要到……去的，驶往……...",
+    "definition": "to tie somebody/something with rope, string, etc. so that they/it cannot move or are held together strongly",
+    "source": "Oxford5000"
+  },
+  "skin": {
+    "word": "skin",
+    "cefr": "A2",
+    "phonetic": "/skɪn/",
+    "zh_explain": "n. 皮，皮肤；兽皮，皮毛；（水果或蔬菜的）外皮；香肠衣；（液体表面凝结的）薄皮，薄层；（建筑物、飞...",
+    "definition": "the layer of tissue that covers the body",
+    "source": "Oxford5000"
+  },
+  "oh": {
+    "word": "oh",
+    "cefr": "A1",
+    "phonetic": "/əʊ/",
+    "zh_explain": "int. 哎呀，啊，哦（表示惊讶、恐惧、痛苦、恼怒、高兴等强烈情绪）；哦（引出答话或对刚说过的话作评...",
+    "definition": "used when you are reacting to something that has been said, especially if you did not know it before",
+    "source": "Oxford5000"
+  },
+  "shrine": {
+    "word": "shrine",
+    "cefr": "",
+    "phonetic": "/ʃɹaɪ̯n/",
+    "zh_explain": "n. 神殿，圣祠，神龛，圣地，神社；纪念地（与逝者或重大事件相关、供人瞻仰的地方，常与 to 连用）...",
+    "definition": "(noun) A holy or sacred place dedicated to a specific deity, ancestor, hero, martyr, saint, or similar figure of awe and respect, at which said figure is venerated or worshipped. | (verb) To enshrine; to place reverently, as if in a shrine.",
+    "source": "FreeDictionaryAPI"
+  },
+  "let": {
+    "word": "let",
+    "cefr": "A1",
+    "phonetic": "/let/",
+    "zh_explain": "n. （英国英语）（房地产的）出租；已租出或待租房产；（房屋等的）出租期限; v. 让；准许；允许（...",
+    "definition": "used for making suggestions or as a polite way of telling people what you want them to do",
+    "source": "Oxford5000"
+  },
+  "else": {
+    "word": "else",
+    "cefr": "A1",
+    "phonetic": "/els/",
+    "zh_explain": "adv. 此外，其他；否则，要不然; adj. 其他的，另外的; 【名】 （Else）（英）埃尔斯，...",
+    "definition": "in addition to something already mentioned",
+    "source": "Oxford5000"
+  },
+  "of": {
+    "word": "of",
+    "cefr": "A1",
+    "phonetic": "/əv/",
+    "zh_explain": "prep. ……的，属于；……的一部分；（用于数量词或容器名词后）表示计量；住在（某地）；关于，有关...",
+    "definition": "belonging to somebody; relating to somebody",
+    "source": "Oxford5000"
+  },
+  "staircase": {
+    "word": "staircase",
+    "cefr": "",
+    "phonetic": "/ˈstɛɹˌkeɪs/",
+    "zh_explain": "n. 楼梯；<英>（尤指中小学和大学建筑物中的）楼梯间",
+    "definition": "(noun) A flight of stairs; a stairway. | (verb) To modify (a signal, a graph, etc.) so as to reduce a smooth curve to a series of discrete steps.",
+    "source": "FreeDictionaryAPI"
+  },
+  "for": {
+    "word": "for",
+    "cefr": "A1",
+    "phonetic": "/fər/",
+    "zh_explain": "prep. （表示对象、用途等）给，对；为了，以帮助；为了 （表示目的、用途）；（表示感情的对象）对...",
+    "definition": "used to show who is intended to have or use something or where something is intended to be put",
+    "source": "Oxford5000"
+  },
+  "pagan": {
+    "word": "pagan",
+    "cefr": "",
+    "phonetic": "/ˈpeɪɡən/",
+    "zh_explain": "n. 异教徒，非基督教徒（多神教或前基督教时期宗教的信奉者）；新异教主义者（现代异教运动信奉者）；无...",
+    "definition": "(noun) A person not adhering to a main world religion; a follower of a pantheistic or nature-worshipping religion. | (adjective) Relating to, characteristic of religions that differ from main world religions.",
+    "source": "FreeDictionaryAPI"
+  },
+  "regret": {
+    "word": "regret",
+    "cefr": "B2",
+    "phonetic": "/rɪˈɡret/",
+    "zh_explain": "n. 后悔；遗憾（regret 的复数）；婉拒邀请的回复（正式用语）; v. 后悔；对…感到遗憾，抱...",
+    "definition": "a sad feeling because of something that has happened or something that you have done or not done",
+    "source": "Oxford5000"
+  },
+  "uninvited": {
+    "word": "uninvited",
+    "cefr": "",
+    "phonetic": "",
+    "zh_explain": "adj. 未被邀请的，不请自来的；未经请求的，不受欢迎的",
+    "definition": "(adjective) Not invited",
+    "source": "FreeDictionaryAPI"
+  },
+  "on": {
+    "word": "on",
+    "cefr": "A1",
+    "phonetic": "/ɑːn/",
+    "zh_explain": "prep. 在……上（表示接触、附着、由……支撑或移动到……上）；向，朝，对着；关于；在（某一天、日...",
+    "definition": "on somebody’s body; being worn",
+    "source": "Oxford5000"
+  },
+  "glory": {
+    "word": "glory",
+    "cefr": "C1",
+    "phonetic": "/ˈɡlɔːri/",
+    "zh_explain": "n. 光荣，荣誉；（对上帝的）赞颂；壮丽，辉煌；值得称赞的事，引以为豪的成就；欣喜；天堂的荣耀（或福...",
+    "definition": "great success that brings somebody praise and honour and makes them famous",
+    "source": "Oxford5000"
+  },
+  "that": {
+    "word": "that",
+    "cefr": "A1",
+    "phonetic": "/ðæt/",
+    "zh_explain": "det. 那，那个；那，那种; pron. 那，那个；那，那种；（非正式，用于 that's tha...",
+    "definition": "used for referring to a person or thing that is not near the speaker, or not as near to the speaker as another",
     "source": "Oxford5000"
   }
 }
