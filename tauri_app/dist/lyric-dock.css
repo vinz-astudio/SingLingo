@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  background: #151827;
+  background: rgba(13, 17, 32, 0.94);
   color: #f8fafc;
 }
 
@@ -15,54 +15,119 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  box-shadow: inset 0 1px #343653, inset 0 -1px #343653;
+  box-shadow: inset 0 1px rgba(139, 92, 246, 0.35), inset 0 -1px rgba(139, 92, 246, 0.25);
 }
 
 button {
   flex: none;
   height: 28px;
-  border: 1px solid #45496c;
-  border-radius: 7px;
-  padding: 0 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+  padding: 0 9px;
   color: inherit;
-  background: #252941;
+  background: rgba(30, 41, 59, 0.88);
   cursor: pointer;
   white-space: nowrap;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
+  transition: background 0.16s, border-color 0.16s;
 }
-button:hover:not(:disabled) { background: #363b5e; }
-button:focus-visible { outline: 2px solid #b6b0ff; outline-offset: 2px; }
-button:disabled { opacity: .5; cursor: default; }
-.icon { min-width: 30px; }
+button:hover:not(:disabled) { background: rgba(79, 70, 229, 0.55); border-color: #a5b4fc; }
+button:disabled { opacity: .45; cursor: default; }
+button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
+.icon { min-width: 28px; padding: 0 6px; font-size: 12px; }
+.icon.hero { background: linear-gradient(135deg, #6366f1, #8b5cf6); border-color: rgba(221, 214, 254, 0.55); }
+
+.singo-btn {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+  border-radius: 50%;
+  background: rgba(30, 27, 75, 0.85);
+  border-color: rgba(167, 139, 250, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.singo-mini { width: 30px; height: 30px; }
+.singo-btn .eyes-sing,
+.singo-btn .mouth-sing { opacity: 0; }
+.singo-btn.singing .eyes-idle,
+.singo-btn.singing .mouth-idle { opacity: 0; }
+.singo-btn.singing .eyes-sing,
+.singo-btn.singing .mouth-sing { opacity: 1; }
+
+.center-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px 0;
+}
 
 .lyrics {
   position: relative;
-  min-width: 0;
-  flex: 1;
-  height: 100%;
+  width: 100%;
+  height: 24px;
   overflow: hidden;
+  mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
 }
-.lyric {
-  position: absolute;
-  inset-inline: 0;
-  top: 50%;
-  translate: 0 -50%;
-  overflow: hidden;
-  text-align: center;
-  text-overflow: ellipsis;
+
+.lyric-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 26px;
   white-space: nowrap;
-  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  font-size: clamp(14px, 2.3vh, 18px);
-  font-weight: 600;
-  line-height: 1.3;
+  height: 24px;
+  transition: transform 0.14s linear;
 }
+.lyric { font-size: 14px; font-weight: 600; line-height: 24px; }
+.lyric.prev { color: rgba(148, 163, 184, 0.52); font-size: 12.5px; font-weight: 400; }
+.lyric.curr { color: #ffffff; text-shadow: 0 0 10px rgba(129, 140, 248, 0.45); }
+.lyric.next { color: rgba(196, 181, 253, 0.65); font-size: 12.5px; font-weight: 500; }
+
+.scrub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.time-txt { font-size: 10px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+.dock-scrub {
+  flex: 1;
+  height: 4px;
+  accent-color: #818cf8;
+  cursor: pointer;
+}
+
+.ctrl-group,
+.tools-group,
+.tail-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.tools-group[hidden] { display: none; }
+
+.vol-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.vol-box input { width: 58px; accent-color: #818cf8; cursor: pointer; }
+
 .notice {
   flex: 0 1 auto;
-  min-width: 0;
   color: #ffd09d;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 11.5px;
   white-space: nowrap;
-  font-size: 12px;
 }

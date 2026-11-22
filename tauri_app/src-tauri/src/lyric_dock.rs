@@ -26,7 +26,7 @@ pub const LABEL: &str = "lyric-dock";
 const SUBCLASS_ID: usize = 1;
 const SHELL_CALLBACK: u32 = WM_APP + 0x4A0;
 const UPDATE_POSITION: u32 = WM_APP + 0x4A1;
-const HEIGHT_DIP: u32 = 42;
+const HEIGHT_DIP: u32 = 50;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

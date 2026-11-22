@@ -2,15 +2,78 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>SingLingo · 歌词条</title>
+  <title>SingLingo · Bar 模式</title>
   <link rel="stylesheet" href="lyric-dock.css">
   <script defer src="lyric-dock.js"></script>
 </head>
 <body>
-  <button id="dockPlay" class="icon" type="button" aria-label="播放" title="播放" disabled>▶</button>
-  <div id="dockLyrics" class="lyrics" aria-label="当前歌词"></div>
+  <!-- Mini Singing Singo (Click to chat!) -->
+  <button id="dockSingo" class="singo-btn" type="button" title="点击与 Singo 对话 / 搜歌">
+    <svg class="singo-mini" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="sb" cx="35%" cy="30%" r="70%">
+          <stop offset="0%" stop-color="#818cf8" />
+          <stop offset="60%" stop-color="#4f46e5" />
+          <stop offset="100%" stop-color="#1e1b4b" />
+        </radialGradient>
+      </defs>
+      <path d="M 12 33 A 20 20 0 0 1 52 33" fill="none" stroke="#c4b5fd" stroke-width="3.5" stroke-linecap="round"/>
+      <rect x="7" y="27" width="7" height="14" rx="3.5" fill="#8b5cf6"/>
+      <rect x="50" y="27" width="7" height="14" rx="3.5" fill="#8b5cf6"/>
+      <circle cx="32" cy="33" r="19" fill="url(#sb)" stroke="rgba(221,214,254,0.7)" stroke-width="1.5"/>
+      <rect x="17" y="25" width="30" height="18" rx="8" fill="#0f172a"/>
+      <g class="eyes-idle">
+        <circle cx="25" cy="32" r="2.5" fill="#67e8f9"/>
+        <circle cx="39" cy="32" r="2.5" fill="#67e8f9"/>
+      </g>
+      <g class="eyes-sing" fill="none" stroke="#67e8f9" stroke-width="2" stroke-linecap="round">
+        <path d="M 22 33 Q 25 29 28 33"/>
+        <path d="M 36 33 Q 39 29 42 33"/>
+      </g>
+      <path class="mouth-idle" d="M 28 38 Q 32 41 36 38" fill="none" stroke="#c7d2fe" stroke-width="1.8" stroke-linecap="round"/>
+      <ellipse class="mouth-sing" cx="32" cy="39" rx="3.5" ry="2.8" fill="#f472b6"/>
+    </svg>
+  </button>
+
+  <!-- Center: Progress-Synced Right-to-Left Sliding Lyrics + Draggable Scrubber -->
+  <div class="center-col">
+    <div id="dockLyrics" class="lyrics" aria-label="歌词滑轨">
+      <div id="lyricTrack" class="lyric-track">
+        <span id="lyricPrev" class="lyric prev"></span>
+        <span id="lyricCurr" class="lyric curr"></span>
+        <span id="lyricNext" class="lyric next"></span>
+      </div>
+    </div>
+    <div class="scrub-row">
+      <span id="dockCurTime" class="time-txt">00:00</span>
+      <input id="dockScrub" class="dock-scrub" type="range" min="0" max="1000" value="0" title="拖拽调节歌曲进度" />
+      <span id="dockTotTime" class="time-txt">00:00</span>
+    </div>
+  </div>
+
+  <!-- Primary Playback Controls -->
+  <div class="ctrl-group">
+    <button id="dockPrevLine" class="icon" type="button" title="上一句">⌃</button>
+    <button id="dockPlay" class="icon hero" type="button" aria-label="播放" title="播放 / 暂停" disabled>▶</button>
+    <button id="dockNextLine" class="icon" type="button" title="下一句">⌄</button>
+    <button id="dockNextSong" class="icon" type="button" title="下一首">⏭</button>
+  </div>
+
+  <!-- Collapsible Secondary Tool Group -->
+  <div id="dockTools" class="tools-group" hidden>
+    <button id="dockLoop" type="button" title="切换循环模式">🔁 列表</button>
+    <label class="vol-box" title="调节音量">
+      <span>🔊</span>
+      <input id="dockVol" type="range" min="0" max="100" value="45" />
+    </label>
+    <button id="dockSettings" type="button" title="打开设置">⚙ 设置</button>
+  </div>
+
+  <div class="tail-group">
+    <button id="dockMore" class="icon" type="button" title="展开/收起更多控制">⋯</button>
+    <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="移到顶部 / 底部" disabled>↓</button>
+    <button id="dockExpand" type="button" title="切换回浮窗模式">⤢ 浮窗</button>
+  </div>
   <div id="dockNotice" class="notice" role="status" hidden></div>
-  <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="移到底部" disabled>↓</button>
-  <button id="dockExpand" type="button">展开浮窗</button>
 </body>
 </html>

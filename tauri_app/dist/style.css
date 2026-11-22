@@ -178,8 +178,9 @@ html, body {
 /* Arc coordinates around center (132, 132) outside r=65 arcs */
 .pos-l1 { left: 16px; top: 88px; }
 .pos-l2 { left: 16px; top: 144px; }
-.pos-b1 { left: 90px; top: 208px; }
-.pos-b2 { left: 140px; top: 208px; }
+.pos-b1 { left: 72px; top: 208px; }
+.pos-b3 { left: 116px; top: 211px; }
+.pos-b2 { left: 158px; top: 208px; }
 .pos-r1 { right: 16px; top: 88px; }
 .pos-r2 { right: 16px; top: 144px; }
 

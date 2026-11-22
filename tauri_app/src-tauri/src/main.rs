@@ -402,12 +402,22 @@ fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
 }
 
 #[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct DockPlayback {
     edge: lyric_dock::Edge,
     is_playing: bool,
     song_idx: Option<usize>,
+    song_title: String,
     line_idx: usize,
     text: String,
+    prev_text: String,
+    next_text: String,
+    pos_ms: u64,
+    len_ms: u64,
+    line_start_ms: u64,
+    line_end_ms: u64,
+    loop_mode: String,
+    volume: u32,
 }
 
 #[tauri::command]
@@ -415,17 +425,56 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let edge = st.settings.lyric_dock?;
     st.sync_playback();
-    let text = st.current_song().map(|song| {
-        song.analysis.lines.get(st.active_line_idx)
-            .map(|line| line.raw_text.as_str()).filter(|text| !text.trim().is_empty())
-            .unwrap_or(&song.title)
-    }).unwrap_or("请在浮窗中选择一首歌。").to_owned();
+    let (song_title, text, prev_text, next_text, line_start_ms, line_end_ms) =
+        if let Some(song) = st.current_song() {
+            let lines = &song.analysis.lines;
+            let cur = lines.get(st.active_line_idx);
+            let txt = cur
+                .map(|l| l.raw_text.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(&song.title)
+                .to_owned();
+            let prev = st
+                .active_line_idx
+                .checked_sub(1)
+                .and_then(|i| lines.get(i))
+                .map(|l| l.raw_text.clone())
+                .unwrap_or_default();
+            let next = lines
+                .get(st.active_line_idx + 1)
+                .map(|l| l.raw_text.clone())
+                .unwrap_or_default();
+            let start_ms = cur.map(|l| (l.time * 1000.0) as u64).unwrap_or(0);
+            let end_ms = lines
+                .get(st.active_line_idx + 1)
+                .map(|l| (l.time * 1000.0) as u64)
+                .unwrap_or(start_ms + 5000);
+            (song.title.clone(), txt, prev, next, start_ms, end_ms)
+        } else {
+            (
+                "SingLingo".into(),
+                "请在浮窗或点击 Singo 搜歌开始学习".into(),
+                String::new(),
+                String::new(),
+                0,
+                5000,
+            )
+        };
     Some(DockPlayback {
         edge,
         is_playing: st.audio.is_playing,
         song_idx: st.current_idx,
+        song_title,
         line_idx: st.active_line_idx,
         text,
+        prev_text,
+        next_text,
+        pos_ms: st.audio.position_ms(),
+        len_ms: st.audio.length_ms,
+        line_start_ms,
+        line_end_ms,
+        loop_mode: st.loop_mode.clone(),
+        volume: st.audio.volume,
     })
 }
 
@@ -913,7 +962,39 @@ fn hide_current_window(app: tauri::AppHandle, window: tauri::Window) {
 }
 
 #[tauri::command]
+fn set_bot_layout(app: tauri::AppHandle, bar: bool, expanded: bool) {
+    if let Some(bot_win) = app.get_webview_window("bot") {
+        let (w, h) = if bar {
+            (660.0_f64, if expanded { 126.0 } else { 84.0 })
+        } else {
+            (264.0_f64, 264.0_f64)
+        };
+        let _ = bot_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
+        if let (Ok(pos), Ok(Some(mon))) = (bot_win.outer_position(), bot_win.current_monitor()) {
+            let sf = mon.scale_factor();
+            let pw = (w * sf) as i32;
+            let ph = (h * sf) as i32;
+            let mp = mon.position();
+            let ms = mon.size();
+            let nx = pos.x.clamp(mp.x + 8, (mp.x + ms.width as i32 - pw - 8).max(mp.x + 8));
+            let ny = pos.y.clamp(mp.y + 8, (mp.y + ms.height as i32 - ph - 8).max(mp.y + 8));
+            if nx != pos.x || ny != pos.y {
+                let _ = bot_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(nx, ny)));
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn open_settings_tab(app: tauri::AppHandle) {
+    let _ = lyric_dock::set_mode(&app, None);
+    window_preferences::set_visible(&app, "lyrics", true);
+    let _ = app.emit("open-settings", ());
+}
+
+#[tauri::command]
 fn open_chat_tab(app: tauri::AppHandle) {
+    let _ = lyric_dock::set_mode(&app, None);
     window_preferences::set_visible(&app, "lyrics", true);
     let _ = app.emit("switch-card-tab", "chat");
 }
@@ -1916,6 +1997,7 @@ fn main() {
             toggle_lyrics_window,
             hide_current_window,
             open_chat_tab,
+            open_settings_tab,
             get_settings,
             save_settings,
             save_placement_level,

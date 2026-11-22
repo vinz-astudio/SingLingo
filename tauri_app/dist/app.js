@@ -223,6 +223,9 @@ btnLyrics.addEventListener("click", async () => {
   const vis = await invoke("toggle_lyrics_window");
   btnLyrics.classList.toggle("lyrics-on", vis);
 });
+document.getElementById("btnDockBar")?.addEventListener("click", async () => {
+  await invoke("set_lyric_dock", { edge: "bottom" });
+});
 
 listen("state-changed", (e) => renderState(e.payload));
 listen("songs-updated", async () => {
