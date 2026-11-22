@@ -796,6 +796,14 @@ listen("open-settings", () => {
   setTab("settings");
 });
 
+listen("toggle-settings-from-btn", () => {
+  if (activeTab === "settings") {
+    invoke("hide_current_window").catch(() => {});
+  } else {
+    setTab("settings");
+  }
+});
+
 listen("switch-card-tab", (e) => {
   setTab(e.payload === "chat" ? "chat" : "lyrics");
 });

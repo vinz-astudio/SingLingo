@@ -1225,6 +1225,12 @@ fn open_card_near_dock(
 
 #[tauri::command]
 fn open_settings_tab(app: tauri::AppHandle, anchor_x: Option<f64>) {
+    if let Some(card) = app.get_webview_window("lyrics") {
+        if card.is_visible().unwrap_or(false) {
+            open_card_near_dock(&app, "toggle-settings-from-btn", "", anchor_x);
+            return;
+        }
+    }
     open_card_near_dock(&app, "open-settings", "", anchor_x);
 }
 
@@ -1232,8 +1238,7 @@ fn open_settings_tab(app: tauri::AppHandle, anchor_x: Option<f64>) {
 fn open_chat_tab(app: tauri::AppHandle, anchor_x: Option<f64>) {
     if let Some(card) = app.get_webview_window("lyrics") {
         if card.is_visible().unwrap_or(false) {
-            let _ = card.set_focus();
-            let _ = app.emit("toggle-chat-from-bot", ());
+            open_card_near_dock(&app, "toggle-chat-from-bot", "", anchor_x);
             return;
         }
     }
