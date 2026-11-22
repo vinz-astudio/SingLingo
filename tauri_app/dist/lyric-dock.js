@@ -173,13 +173,13 @@ function scheduleDockTipHide() {
   clearTimeout(hideDockTipTimer);
   const mySeq = hoverSeq;
   hideDockTipTimer = setTimeout(async () => {
-    if (mySeq !== hoverSeq) return;
+    if (pointerOverTrigger || mySeq !== hoverSeq) return;
     await invoke("hide_dock_tip").catch(() => {});
-    if (pausedByHover && mySeq === hoverSeq) {
+    if (pausedByHover && !pointerOverTrigger && mySeq === hoverSeq) {
       pausedByHover = false;
       await invoke("resume_from_hover").catch(() => {});
     }
-  }, 220);
+  }, 300);
 }
 
 let pointerOverTrigger = false;
@@ -191,11 +191,6 @@ listen("dock-tip-closed", () => {
   clearTimeout(hideDockTipTimer);
 });
 document.addEventListener("mouseleave", () => {
-  pointerOverTrigger = false;
-  clearTimeout(hoverTimer);
-  scheduleDockTipHide();
-});
-window.addEventListener("blur", () => {
   pointerOverTrigger = false;
   clearTimeout(hoverTimer);
   scheduleDockTipHide();
