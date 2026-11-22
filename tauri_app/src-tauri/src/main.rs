@@ -407,10 +407,12 @@ struct DockPlayback {
     is_playing: bool,
     song_idx: Option<usize>,
     song_title: String,
+    grammar_focus: String,
     line_idx: usize,
     text: String,
     prev_text: String,
     next_text: String,
+    tokens: Vec<data::Token>,
     pos_ms: u64,
     len_ms: u64,
     line_start_ms: u64,
@@ -424,7 +426,7 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let edge = st.settings.lyric_dock?;
     st.sync_playback();
-    let (song_title, text, prev_text, next_text, line_start_ms, line_end_ms) =
+    let (song_title, grammar_focus, text, prev_text, next_text, tokens, line_start_ms, line_end_ms) =
         if let Some(song) = st.current_song() {
             let lines = &song.analysis.lines;
             let cur = lines.get(st.active_line_idx);
@@ -443,18 +445,30 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
                 .get(st.active_line_idx + 1)
                 .map(|l| l.raw_text.clone())
                 .unwrap_or_default();
+            let toks = cur.map(|l| l.tokens.clone()).unwrap_or_default();
             let start_ms = cur.map(|l| (l.time * 1000.0) as u64).unwrap_or(0);
             let end_ms = lines
                 .get(st.active_line_idx + 1)
                 .map(|l| (l.time * 1000.0) as u64)
                 .unwrap_or(start_ms + 5000);
-            (song.title.clone(), txt, prev, next, start_ms, end_ms)
+            (
+                song.title.clone(),
+                song.grammar_focus.clone(),
+                txt,
+                prev,
+                next,
+                toks,
+                start_ms,
+                end_ms,
+            )
         } else {
             (
                 "SingLingo".into(),
+                String::new(),
                 "请在浮窗或点击 Singo 搜歌开始学习".into(),
                 String::new(),
                 String::new(),
+                Vec::new(),
                 0,
                 5000,
             )
@@ -464,10 +478,12 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
         is_playing: st.audio.is_playing,
         song_idx: st.current_idx,
         song_title,
+        grammar_focus,
         line_idx: st.active_line_idx,
         text,
         prev_text,
         next_text,
+        tokens,
         pos_ms: st.audio.position_ms(),
         len_ms: st.audio.length_ms,
         line_start_ms,
@@ -984,18 +1000,85 @@ fn set_bot_layout(app: tauri::AppHandle, bar: bool, expanded: bool) {
     }
 }
 
+fn open_card_near_dock(app: &tauri::AppHandle, event_name: &str, payload: &str) {
+    let dock_edge = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .lyric_dock;
+    let Some(card) = app.get_webview_window("lyrics") else {
+        return;
+    };
+    if let Some(edge) = dock_edge {
+        if let Some(dock_win) = app.get_webview_window(lyric_dock::LABEL) {
+            if let (Ok(dpos), Ok(dsz), Ok(csz)) =
+                (dock_win.outer_position(), dock_win.outer_size(), card.outer_size())
+            {
+                let cw = csz.width as i32;
+                let ch = csz.height as i32;
+                let tx = dpos.x + 12;
+                let ty = match edge {
+                    lyric_dock::Edge::Bottom => dpos.y - ch - 8,
+                    lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 8,
+                };
+                let _ = card.set_position(tauri::Position::Physical(
+                    tauri::PhysicalPosition::new(tx, ty.max(8)),
+                ));
+            }
+        }
+        let _ = card.show();
+        let _ = card.set_focus();
+    } else {
+        window_preferences::set_visible(app, "lyrics", true);
+    }
+    let _ = app.emit(event_name, payload);
+}
+
 #[tauri::command]
 fn open_settings_tab(app: tauri::AppHandle) {
-    let _ = lyric_dock::set_mode(&app, None);
-    window_preferences::set_visible(&app, "lyrics", true);
-    let _ = app.emit("open-settings", ());
+    open_card_near_dock(&app, "open-settings", "");
 }
 
 #[tauri::command]
 fn open_chat_tab(app: tauri::AppHandle) {
-    let _ = lyric_dock::set_mode(&app, None);
-    window_preferences::set_visible(&app, "lyrics", true);
-    let _ = app.emit("switch-card-tab", "chat");
+    open_card_near_dock(&app, "switch-card-tab", "chat");
+}
+
+#[tauri::command]
+fn show_dock_tip(app: tauri::AppHandle, client_x: f64, payload: serde_json::Value) {
+    let Some(tip) = app.get_webview_window("dock-tip") else {
+        return;
+    };
+    let dock_edge = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .lyric_dock;
+    if let (Some(edge), Some(dock_win)) = (dock_edge, app.get_webview_window(lyric_dock::LABEL)) {
+        if let (Ok(dpos), Ok(dsz), Ok(tsz)) =
+            (dock_win.outer_position(), dock_win.outer_size(), tip.outer_size())
+        {
+            let sf = dock_win.scale_factor().unwrap_or(1.0);
+            let px = dpos.x + (client_x * sf) as i32 - (tsz.width as i32 / 2);
+            let tx = px.clamp(dpos.x + 8, (dpos.x + dsz.width as i32 - tsz.width as i32 - 8).max(dpos.x + 8));
+            let ty = match edge {
+                lyric_dock::Edge::Bottom => dpos.y - tsz.height as i32 - 6,
+                lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 6,
+            };
+            let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(tx, ty.max(4))));
+        }
+    }
+    let _ = app.emit("dock-tip-data", payload);
+    let _ = tip.show();
+}
+
+#[tauri::command]
+fn hide_dock_tip(app: tauri::AppHandle) {
+    if let Some(tip) = app.get_webview_window("dock-tip") {
+        let _ = tip.hide();
+    }
 }
 
 static INGEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1997,6 +2080,8 @@ fn main() {
             hide_current_window,
             open_chat_tab,
             open_settings_tab,
+            show_dock_tip,
+            hide_dock_tip,
             get_settings,
             save_settings,
             save_placement_level,

@@ -87,7 +87,22 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
 }
 .lyric { font-size: 14px; font-weight: 600; line-height: 24px; }
 .lyric.prev { color: rgba(148, 163, 184, 0.52); font-size: 12.5px; font-weight: 400; }
-.lyric.curr { color: #ffffff; text-shadow: 0 0 10px rgba(129, 140, 248, 0.45); }
+.lyric.curr {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #ffffff;
+  text-shadow: 0 0 10px rgba(129, 140, 248, 0.45);
+}
+.dock-tok {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background 0.15s, color 0.15s;
+}
+.dock-tok.hi { color: #c7d2fe; font-weight: 700; }
+.dock-tok:hover { background: rgba(139, 92, 246, 0.5); color: #fff; }
+.dock-punct { color: #94a3b8; margin-left: -2px; }
 .lyric.next { color: rgba(196, 181, 253, 0.65); font-size: 12.5px; font-weight: 500; }
 
 .scrub-row {

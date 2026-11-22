@@ -42,13 +42,28 @@
         "title": "SingLingo · 歌词条",
         "url": "lyric-dock.html",
         "width": 720,
-        "height": 42,
+        "height": 50,
         "visible": false,
         "resizable": false,
         "decorations": false,
         "shadow": false,
         "skipTaskbar": true,
         "alwaysOnTop": true
+      },
+      {
+        "label": "dock-tip",
+        "title": "SingLingo · 查词提示",
+        "url": "dock-tip.html",
+        "width": 290,
+        "height": 150,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false
       }
     ],
     "security": {

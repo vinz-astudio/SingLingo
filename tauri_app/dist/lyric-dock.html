@@ -51,28 +51,36 @@
     </div>
   </div>
 
-  <!-- Primary Playback Controls -->
+  <!-- Primary Playback Controls (Unified 2px Stroke SVG Icon Family) -->
   <div class="ctrl-group">
-    <button id="dockPrevLine" class="icon" type="button" title="上一句">⌃</button>
-    <button id="dockPlay" class="icon hero" type="button" aria-label="播放" title="播放 / 暂停" disabled>▶</button>
-    <button id="dockNextLine" class="icon" type="button" title="下一句">⌄</button>
-    <button id="dockNextSong" class="icon" type="button" title="下一首">⏭</button>
+    <button id="dockPrevLine" class="icon" type="button" title="上一句">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+    </button>
+    <button id="dockPlay" class="icon hero" type="button" aria-label="播放" title="播放 / 暂停" disabled></button>
+    <button id="dockNextLine" class="icon" type="button" title="下一句">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+    </button>
+    <button id="dockNextSong" class="icon" type="button" title="下一首">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+    </button>
   </div>
 
   <!-- Collapsible Secondary Tool Group -->
   <div id="dockTools" class="tools-group" hidden>
-    <button id="dockLoop" type="button" title="切换循环模式">🔁 列表</button>
+    <button id="dockLoop" type="button" title="切换循环模式">列表</button>
     <label class="vol-box" title="调节音量">
-      <span>🔊</span>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
       <input id="dockVol" type="range" min="0" max="100" value="45" />
     </label>
-    <button id="dockSettings" type="button" title="打开设置">⚙ 设置</button>
+    <button id="dockSettings" type="button" title="打开设置">设置</button>
   </div>
 
   <div class="tail-group">
-    <button id="dockMore" class="icon" type="button" title="展开/收起更多控制">⋯</button>
-    <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="移到顶部 / 底部" disabled>↓</button>
-    <button id="dockExpand" type="button" title="切换回浮窗模式">⤢ 浮窗</button>
+    <button id="dockMore" class="icon" type="button" title="展开/收起更多控制">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="5" cy="12" r="1.4" fill="currentColor"></circle><circle cx="12" cy="12" r="1.4" fill="currentColor"></circle><circle cx="19" cy="12" r="1.4" fill="currentColor"></circle></svg>
+    </button>
+    <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="移到顶部 / 底部" disabled></button>
+    <button id="dockExpand" type="button" title="切换回浮窗模式">浮窗</button>
   </div>
   <div id="dockNotice" class="notice" role="status" hidden></div>
 </body>

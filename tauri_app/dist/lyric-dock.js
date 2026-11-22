@@ -23,6 +23,11 @@ const dockCurTime = document.getElementById("dockCurTime");
 const dockTotTime = document.getElementById("dockTotTime");
 const notice = document.getElementById("dockNotice");
 
+const SVG_PLAY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 19 12 6 20 6 4"></polygon></svg>`;
+const SVG_PAUSE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
+const SVG_UP = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>`;
+const SVG_DOWN = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+
 let edge = null;
 let timer;
 let revision = 0;
@@ -30,6 +35,9 @@ let reading = false;
 let changing = false;
 let scrubbing = false;
 let currentState = null;
+let renderedLineKey = "";
+let hoverTimer = null;
+let pausedByHover = false;
 
 function fmtSec(ms) {
   const s = Math.max(0, Math.floor((ms || 0) / 1000));
@@ -40,25 +48,87 @@ function updateLoopBtn(mode) {
   const m = mode || "list";
   loopBtn.dataset.mode = m;
   loopBtn.textContent =
-    m === "shuffle" ? "🔀 随机" :
-    m === "single" ? "🔂 单曲" :
-    m === "sentence" ? "💬 单句" : "🔁 列表";
+    m === "shuffle" ? "随机" :
+    m === "single" ? "单曲" :
+    m === "sentence" ? "单句" : "列表";
+}
+
+function attachDockWordHover(span, tok, tokIdx, state) {
+  span.addEventListener("mouseenter", (e) => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(async () => {
+      const didPause = await invoke("pause_for_hover").catch(() => false);
+      if (didPause) pausedByHover = true;
+      const clientX = e.clientX;
+      const tokensArr = (state.tokens || []).map((t) => t.text);
+      const res = await invoke("lookup_word", {
+        word: tok.text,
+        lemma: tok.lemma || tok.text,
+        songTitle: state.song_title || "",
+        lineText: state.text || "",
+        lineTokens: tokensArr,
+        tokenIdx: tokIdx,
+        tokKind: tok.kind || "word",
+        grammarFocus: state.grammar_focus || "",
+      }).catch(() => null);
+      if (!res) return;
+      await invoke("show_dock_tip", {
+        clientX,
+        payload: {
+          word: tok.text,
+          phonetic: res.phonetic || tok.phonetic || "",
+          phrase: res.phrase_match || "",
+          zh: res.zh_explain || "",
+          ctx: res.context_note || "按需轻量：词典与短语速查",
+        },
+      }).catch(() => {});
+    }, 200);
+  });
+
+  span.addEventListener("mouseleave", async () => {
+    clearTimeout(hoverTimer);
+    await invoke("hide_dock_tip").catch(() => {});
+    if (pausedByHover) {
+      pausedByHover = false;
+      await invoke("resume_from_hover").catch(() => {});
+    }
+  });
 }
 
 function renderSlidingLyrics(state) {
-  lyricPrev.textContent = state.prev_text ? `${state.prev_text}` : "";
-  lyricCurr.textContent = state.text || "";
-  lyricNext.textContent = state.next_text ? `${state.next_text}` : "";
+  const key = `${state.song_idx}|${state.line_idx}|${state.text}`;
+  if (key !== renderedLineKey) {
+    renderedLineKey = key;
+    lyricPrev.textContent = state.prev_text || "";
+    lyricNext.textContent = state.next_text || "";
+    lyricCurr.innerHTML = "";
+    const toks = state.tokens || [];
+    if (toks.length === 0) {
+      lyricCurr.textContent = state.text || "";
+    } else {
+      toks.forEach((tok, idx) => {
+        const span = document.createElement("span");
+        if (tok.kind === "punct") {
+          span.className = "dock-punct";
+          span.textContent = tok.text;
+        } else {
+          const hi = tok.cefr === "C1" || tok.cefr === "B2" || tok.cefr === "ADVANCED";
+          span.className = `dock-tok${hi ? " hi" : ""}`;
+          span.textContent = tok.text;
+          attachDockWordHover(span, tok, idx, state);
+        }
+        lyricCurr.appendChild(span);
+      });
+    }
+  }
 
   // Right-to-left progress-synced horizontal glide
   const start = state.line_start_ms || 0;
   const end = Math.max(start + 800, state.line_end_ms || start + 4000);
   const frac = Math.max(0, Math.min(1, ((state.pos_ms || 0) - start) / (end - start)));
-
   const vpW = viewport.clientWidth || 360;
   const trackW = lyricTrack.scrollWidth || vpW;
   const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
-  // Slide from right side (+65px) toward left (-65px) smoothly as line progresses
   const baseShift = vpW / 2 - currCenter;
   const progressDrift = (0.5 - frac) * Math.min(140, vpW * 0.28);
   const maxLeft = Math.min(0, vpW - trackW - 12);
@@ -77,7 +147,7 @@ function updateEdge(next) {
 }
 
 function updateButtons() {
-  edgeControl.textContent = edge === "bottom" ? "↑" : "↓";
+  edgeControl.innerHTML = edge === "bottom" ? SVG_UP : SVG_DOWN;
   edgeControl.title = edge === "bottom" ? "移到顶部" : "移到底部";
   edgeControl.setAttribute("aria-label", edgeControl.title);
   play.disabled = edgeControl.disabled = !edge || changing;
@@ -95,7 +165,7 @@ async function refresh() {
     if (!state) return;
     currentState = state;
     singoBtn.classList.toggle("singing", !!state.is_playing);
-    play.textContent = state.is_playing ? "⏸" : "▶";
+    play.innerHTML = state.is_playing ? SVG_PAUSE : SVG_PLAY;
     play.title = state.is_playing ? "暂停" : "播放";
     updateLoopBtn(state.loop_mode);
     if (!volSlider.matches(":active")) volSlider.value = state.volume ?? 45;
@@ -106,7 +176,7 @@ async function refresh() {
     }
     renderSlidingLyrics(state);
   } catch {
-    // Keep last displayed state on transient poll failure
+    // Keep last displayed state
   } finally {
     reading = false;
     if (requestRevision !== revision && edge) void refresh();
