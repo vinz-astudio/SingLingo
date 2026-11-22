@@ -114,7 +114,7 @@ impl AiWorkerState {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .creation_flags(0x08000000);
+                .creation_flags(0x08000000 | 0x00004000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
             if !self.api_base_url.is_empty() {
                 cmd.env("SINGO_API_URL", &self.api_base_url);
             }
@@ -676,23 +676,24 @@ fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
 }
 
 fn spawn_resume_incomplete_translations(app: tauri::AppHandle) {
-    let (ai_mode, auto_resume, count) = {
+    let (ai_mode, auto_resume, current_idx) = {
         let state = app.state::<Mutex<AppState>>();
         let st = state.lock().unwrap_or_else(|e| e.into_inner());
         (
             st.settings.ai_mode.clone(),
             st.settings.auto_translate_on_startup,
-            st.songs.len(),
+            st.current_idx,
         )
     };
-    if ai_mode == "off" || !auto_resume || count == 0 {
+    if ai_mode == "off" || !auto_resume {
         return;
     }
+    let Some(idx) = current_idx else {
+        return;
+    };
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        for idx in 0..count {
-            precache_song_sync(&app, idx);
-        }
+        precache_song_sync(&app, idx);
         let _ = app.emit("library-updated", ());
     });
 }
