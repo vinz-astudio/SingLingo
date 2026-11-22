@@ -157,6 +157,7 @@ struct AppState {
     loop_mode: String, // "list" | "shuffle" | "single" | "sentence"
     paused_by_hover: bool,
     current_play_recorded: bool,
+    play_queue: std::collections::VecDeque<usize>,
     dict: DictionaryStore,
     log: StudyLog,
     settings: AppSettings,
@@ -236,6 +237,7 @@ impl AppState {
             loop_mode: settings.loop_mode.clone(),
             paused_by_hover: false,
             current_play_recorded: false,
+            play_queue: std::collections::VecDeque::new(),
             dict,
             log,
             settings,
@@ -361,6 +363,12 @@ impl AppState {
     fn next_song_inner(&mut self) {
         if self.songs.is_empty() {
             return;
+        }
+        while let Some(queued) = self.play_queue.pop_front() {
+            if queued < self.songs.len() {
+                self.load_song_inner(queued, true);
+                return;
+            }
         }
         let next = match self.loop_mode.as_str() {
             "single" => self.current_idx.unwrap_or(0),
@@ -2966,6 +2974,212 @@ fn import_local_song_bytes(
     Ok(format!("已导入并播放《{}》", song_title))
 }
 
+#[derive(Clone, Serialize)]
+struct LyricCandidate {
+    album_name: String,
+    duration: Option<f64>,
+    first_line: String,
+    synced_lyrics: String,
+}
+
+#[tauri::command]
+fn enqueue_next(state: State<'_, Mutex<AppState>>, song_idx: usize) -> Result<String, String> {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let title = st
+        .songs
+        .get(song_idx)
+        .map(|s| s.title.clone())
+        .ok_or_else(|| "找不到该歌曲".to_string())?;
+    st.play_queue.retain(|&i| i != song_idx);
+    st.play_queue.push_front(song_idx);
+    Ok(format!("已加入下一首播放：《{}》", title))
+}
+
+#[tauri::command]
+async fn list_lyric_candidates(
+    state: State<'_, Mutex<AppState>>,
+    song_idx: Option<usize>,
+) -> Result<Vec<LyricCandidate>, String> {
+    let (artist, title) = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let song = match song_idx {
+            Some(i) => st.songs.get(i),
+            None => st.current_song(),
+        }
+        .ok_or_else(|| "当前没有选中歌曲".to_string())?;
+        (song.artist.clone(), song.title.clone())
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let query = format!("{} {}", artist, title);
+        let url = format!(
+            "https://lrclib.net/api/search?q={}",
+            query
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                    b' ' => "+".to_string(),
+                    _ => format!("%{:02X}", b),
+                })
+                .collect::<String>()
+        );
+        let resp = ureq::get(&url)
+            .set("User-Agent", "SingLingo/1.0")
+            .timeout(std::time::Duration::from_secs(8))
+            .call()
+            .map_err(|e| format!("无法连接歌词服务：{e}"))?;
+        let arr = resp
+            .into_json::<Vec<serde_json::Value>>()
+            .map_err(|e| format!("解析歌词候选失败：{e}"))?;
+        let mut out = Vec::new();
+        for item in arr {
+            let synced = item["syncedLyrics"].as_str().unwrap_or("").trim().to_string();
+            if synced.is_empty() {
+                continue;
+            }
+            let first = parse_lrc_lines(&synced)
+                .into_iter()
+                .map(|(_, t)| t)
+                .find(|t| !is_non_sung_lyric_line(t))
+                .unwrap_or_default();
+            out.push(LyricCandidate {
+                album_name: item["albumName"].as_str().unwrap_or("单曲").to_string(),
+                duration: item["duration"].as_f64(),
+                first_line: first,
+                synced_lyrics: synced,
+            });
+            if out.len() >= 6 {
+                break;
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn apply_lyric_candidate(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    song_idx: Option<usize>,
+    synced_lyrics: String,
+    duration: Option<f64>,
+) -> Result<String, String> {
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let target_idx = song_idx.or(st.current_idx).ok_or_else(|| "当前没有选中歌曲".to_string())?;
+    let (song_id, title) = {
+        let s = st.songs.get(target_idx).ok_or_else(|| "找不到该歌曲".to_string())?;
+        (s.id.clone(), s.title.clone())
+    };
+    let parsed_lines = parse_lrc_lines(&synced_lyrics);
+    if parsed_lines.is_empty() {
+        return Err("所选歌词没有有效时间轴".into());
+    }
+    let lines_json: Vec<serde_json::Value> = parsed_lines
+        .iter()
+        .map(|(time, raw_text)| {
+            let tokens: Vec<serde_json::Value> = raw_text
+                .split_whitespace()
+                .map(|tok| {
+                    let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                    let lemma = if trimmed.is_empty() {
+                        tok.to_lowercase()
+                    } else {
+                        trimmed.to_lowercase()
+                    };
+                    serde_json::json!({
+                        "text": tok,
+                        "lemma": lemma,
+                        "type": if trimmed.is_empty() { "punct" } else { "word" }
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "time": time,
+                "raw_text": raw_text,
+                "tokens": tokens
+            })
+        })
+        .collect();
+
+    let lib_path = st.media_dir.join("library.json");
+    let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if let Some(entry) = obj.get_mut(&song_id).and_then(|v| v.as_object_mut()) {
+        entry.insert("raw_lyrics".into(), serde_json::Value::String(synced_lyrics));
+        if let Some(d) = duration {
+            entry.insert("duration".into(), serde_json::json!(d));
+        }
+        entry.insert("analysis".into(), serde_json::json!({ "lines": lines_json }));
+    }
+    let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+    std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+
+    let mut settings = st.settings.clone();
+    settings.lyric_offsets_ms.remove(&song_id);
+    settings.try_save(&st.media_dir)?;
+    st.settings = settings;
+
+    let cur_pos = st.audio.position_ms();
+    st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+    if let Some(new_idx) = st.songs.iter().position(|s| s.id == song_id) {
+        if st.current_idx == Some(target_idx) {
+            st.current_idx = Some(new_idx);
+            if let Some(song) = st.current_song().filter(|s| s.has_timed_lyrics()) {
+                st.active_line_idx = line_at_position(&song.analysis.lines, cur_pos, 0);
+            }
+        }
+    }
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    drop(st);
+    let _ = app.emit("songs-updated", ());
+    let _ = app.emit("library-updated", ());
+    let _ = app.emit("state-changed", snap);
+    Ok(format!("已切换《{}》的歌词时间轴版本", title))
+}
+
+fn spawn_global_media_keys(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            RegisterHotKey, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+            VK_MEDIA_STOP,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+        unsafe {
+            let _ = RegisterHotKey(std::ptr::null_mut(), 1, 0, VK_MEDIA_PLAY_PAUSE as u32);
+            let _ = RegisterHotKey(std::ptr::null_mut(), 2, 0, VK_MEDIA_NEXT_TRACK as u32);
+            let _ = RegisterHotKey(std::ptr::null_mut(), 3, 0, VK_MEDIA_PREV_TRACK as u32);
+            let _ = RegisterHotKey(std::ptr::null_mut(), 4, 0, VK_MEDIA_STOP as u32);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                if msg.message == WM_HOTKEY {
+                    let state = app.state::<Mutex<AppState>>();
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    match msg.wParam {
+                        1 => {
+                            if st.audio.is_playing {
+                                st.audio.pause();
+                            } else {
+                                st.audio.resume();
+                                st.record_current_play();
+                            }
+                        }
+                        2 => st.next_song_inner(),
+                        3 => st.prev_song_inner(),
+                        4 => st.audio.pause(),
+                        _ => {}
+                    }
+                    let snap = st.snapshot(is_lyrics_visible(&app));
+                    drop(st);
+                    let _ = app.emit("state-changed", snap);
+                }
+            }
+        }
+    });
+}
+
 fn resolve_base_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -3291,6 +3505,7 @@ fn main() {
                 finish_splash_inner(&app_ready);
             });
             spawn_resume_incomplete_translations(app.handle().clone());
+            spawn_global_media_keys(app.handle().clone());
             let app_upd = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(4));
@@ -3331,6 +3546,9 @@ fn main() {
             retranslate_song,
             retranslate_all_songs,
             delete_song,
+            enqueue_next,
+            list_lyric_candidates,
+            apply_lyric_candidate,
             get_state,
             get_lyric_dock_state,
             set_lyric_dock,

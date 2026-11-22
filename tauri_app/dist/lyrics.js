@@ -302,7 +302,17 @@ async function loadLibraryOverview() {
       loadLibraryOverview();
     });
 
-    actions.append(playBtn, retransBtn, delBtn);
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "lib-btn";
+    nextBtn.textContent = "下一首";
+    nextBtn.title = "排入下一首优先播放";
+    nextBtn.addEventListener("click", async () => {
+      const msg = await invoke("enqueue_next", { songIdx: item.idx }).catch((e) => String(e));
+      if (libHint) libHint.textContent = msg;
+    });
+
+    actions.append(playBtn, nextBtn, retransBtn, delBtn);
     row.append(info, actions);
     libraryList.appendChild(row);
   });
@@ -1435,7 +1445,90 @@ function applyState(s) {
     const sp = Number(s.playback_speed || 1.0);
     btnCardSpeed.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
   }
+  if (cardVol && !cardVol.matches(":active")) {
+    cardVol.value = s.volume ?? 45;
+    renderCardVolState(s.volume ?? 45);
+  }
   updateChromeForHeight();
+}
+
+const btnSwitchLrc = document.getElementById("btnSwitchLrc");
+const cardVolWrap = document.getElementById("cardVolWrap");
+const cardVolBtn = document.getElementById("cardVolBtn");
+const cardVolBox = document.getElementById("cardVolBox");
+const cardVol = document.getElementById("cardVol");
+let cardLastNonZeroVol = 45;
+let cardVolHideTimer = null;
+
+function renderCardVolState(vol) {
+  const v = Number(vol ?? 45);
+  if (v > 0) cardLastNonZeroVol = v;
+  const muted = v === 0;
+  if (cardVolBtn) {
+    cardVolBtn.textContent = muted ? "静音中" : `音量 ${v}%`;
+    cardVolBtn.style.opacity = muted ? "0.7" : "1";
+  }
+}
+
+if (cardVolWrap && cardVolBox && cardVolBtn && cardVol) {
+  cardVolWrap.addEventListener("mouseenter", () => {
+    clearTimeout(cardVolHideTimer);
+    cardVolBox.hidden = false;
+  });
+  cardVolWrap.addEventListener("mouseleave", () => {
+    clearTimeout(cardVolHideTimer);
+    cardVolHideTimer = setTimeout(() => {
+      if (!cardVol.matches(":active")) cardVolBox.hidden = true;
+    }, 240);
+  });
+  cardVolBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const cur = Number(cardVol.value || 0);
+    const next = cur > 0 ? 0 : (cardLastNonZeroVol > 0 ? cardLastNonZeroVol : 45);
+    cardVol.value = next;
+    renderCardVolState(next);
+    invoke("set_volume", { vol: next }).catch(() => {});
+  });
+  cardVol.addEventListener("input", () => {
+    const next = Number(cardVol.value);
+    renderCardVolState(next);
+    invoke("set_volume", { vol: next }).catch(() => {});
+  });
+}
+
+if (btnSwitchLrc) {
+  btnSwitchLrc.addEventListener("click", async () => {
+    lyricDetail.hidden = false;
+    lyricDetailTitle.textContent = "选择其他版本 LRC 歌词";
+    lyricDetailText.textContent = "正在从 LRCLIB 获取该歌曲的所有同步歌词版本…";
+    try {
+      const cands = await invoke("list_lyric_candidates", { songIdx: state?.song_idx ?? null });
+      if (!cands || cands.length === 0) {
+        lyricDetailText.textContent = "没有找到其他带时间轴的候选歌词版本。";
+        return;
+      }
+      lyricDetailText.innerHTML = "";
+      cands.forEach((c) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lrc-cand-item";
+        const dur = c.duration ? fmtSec(c.duration * 1000) : "--:--";
+        btn.innerHTML = `<span class="lrc-cand-meta">${c.album_name || "单曲"} · ${dur}</span><span class="lrc-cand-line">${c.first_line || "(前奏/歌词)"}</span>`;
+        btn.addEventListener("click", async () => {
+          lyricDetailText.textContent = "正在切换歌词时间轴…";
+          const msg = await invoke("apply_lyric_candidate", {
+            songIdx: state?.song_idx ?? null,
+            syncedLyrics: c.synced_lyrics,
+            duration: c.duration ?? null,
+          }).catch((e) => String(e));
+          lyricDetailText.textContent = msg;
+        });
+        lyricDetailText.appendChild(btn);
+      });
+    } catch (e) {
+      lyricDetailText.textContent = String(e || "获取候选歌词失败");
+    }
+  });
 }
 
 btnMode.addEventListener("click", () => {

@@ -261,7 +261,14 @@
       <div class="chip-row">
         <button id="lyricExplain" class="chip" type="button" aria-controls="lyricDetail" disabled>讲解当前句</button>
         <button id="lyricVocabulary" class="chip" type="button" aria-controls="lyricDetail" disabled>词汇依据</button>
+        <button id="btnSwitchLrc" class="chip" type="button" title="从 LRCLIB 候选列表切换其他版本的时间轴歌词">换版歌词</button>
         <button id="btnCardSpeed" class="chip" type="button" title="切换播放倍速 (0.75x / 0.85x / 1.0x / 1.25x)">1.0x</button>
+        <div id="cardVolWrap" class="card-vol-wrap">
+          <button id="cardVolBtn" class="chip" type="button" title="点击静音（悬停调音量）">音量</button>
+          <div id="cardVolBox" class="card-vol-box" hidden>
+            <input id="cardVol" type="range" min="0" max="100" value="45" title="拖拽调节音量" />
+          </div>
+        </div>
         <div class="font-step-group" style="margin-left:auto;" title="调整歌词区域字号">
           <button id="btnCardFontDec" class="font-step-btn" type="button" title="缩小歌词字号">A-</button>
           <button id="btnCardFontInc" class="font-step-btn" type="button" title="放大歌词字号">A+</button>
