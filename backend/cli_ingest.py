@@ -81,7 +81,11 @@ def run(args):
     analysis = analyzer.analyze_song(lyrics, use_ai=use_ai)
 
     safe_name = f"{item['artist_name']}_{item['track_name']}".replace(" ", "_").replace("/", "_")
-    audio_url = fetcher.download_audio(f"{item['artist_name']} - {item['track_name']}", safe_name)
+    audio_url = fetcher.download_audio(
+        f"{item['artist_name']} - {item['track_name']}",
+        safe_name,
+        target_duration=item.get("duration"),
+    )
 
     try:
         lib_mgr = LibraryManager(MEDIA_DIR)

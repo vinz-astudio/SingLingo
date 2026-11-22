@@ -809,7 +809,8 @@ fn next_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
     snap
 }
 
-fn detect_leading_silence_ms(mp3_path: &Path) -> Option<i32> {
+fn detect_leading_silence_ms(mp3_path: &Path, noise_db: i32) -> Option<i32> {
+    let af = format!("silencedetect=noise={noise_db}dB:d=0.35");
     let out = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -818,7 +819,7 @@ fn detect_leading_silence_ms(mp3_path: &Path) -> Option<i32> {
             "-t",
             "20",
             "-af",
-            "silencedetect=noise=-36dB:d=0.35",
+            &af,
             "-f",
             "null",
             "-",
@@ -839,11 +840,23 @@ fn detect_leading_silence_ms(mp3_path: &Path) -> Option<i32> {
     None
 }
 
+fn is_non_sung_lyric_line(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    low.is_empty()
+        || low.contains('♪')
+        || low.starts_with("作词")
+        || low.starts_with("作曲")
+        || low.starts_with("编曲")
+        || low.starts_with("lyrics by")
+        || low.starts_with("music by")
+        || low.starts_with("produced by")
+}
+
 #[tauri::command]
 async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<AppState>>();
-        let (target_id, mp3_path, first_lyric_ms, title) = {
+        let (target_id, mp3_path, first_lyric_ms, last_lyric_ms, lrc_dur_ms, audio_dur_ms, title) = {
             let st = state.lock().unwrap_or_else(|e| e.into_inner());
             let song = match &song_id {
                 Some(id) => st.songs.iter().find(|s| &s.id == id),
@@ -856,18 +869,44 @@ async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) 
             let first_ms = song
                 .analysis
                 .lines
-                .first()
+                .iter()
+                .find(|l| !is_non_sung_lyric_line(&l.raw_text))
+                .or_else(|| song.analysis.lines.first())
                 .map(|l| (l.time * 1000.0).round() as i32)
                 .unwrap_or(0);
-            (song.id.clone(), mp3, first_ms, song.title.clone())
+            let last_ms = song
+                .analysis
+                .lines
+                .last()
+                .map(|l| (l.time * 1000.0).round() as i32)
+                .unwrap_or(0);
+            let lrc_dur = song.duration.map(|d| (d * 1000.0).round() as i32).unwrap_or(0);
+            let audio_dur = st.audio.length_ms as i32;
+            (song.id.clone(), mp3, first_ms, last_ms, lrc_dur, audio_dur, song.title.clone())
         };
-        let Some(silence_end_ms) = detect_leading_silence_ms(&mp3_path) else {
-            return Ok(format!("《{}》未检测到明显前奏静音，已保持当前时间轴。", title));
+        let silence_36 = detect_leading_silence_ms(&mp3_path, -36).unwrap_or(0);
+        let silence_28 = if silence_36 <= 500 && audio_dur_ms > lrc_dur_ms + 1200 {
+            detect_leading_silence_ms(&mp3_path, -28).unwrap_or(0)
+        } else {
+            0
         };
-        if silence_end_ms <= 500 || first_lyric_ms >= silence_end_ms {
-            return Ok(format!("《{}》时间轴已正常对齐（无需偏移）。", title));
+        let silence_end_ms = silence_36.max(silence_28);
+        let mut offset = if silence_end_ms > 500 && first_lyric_ms < silence_end_ms {
+            silence_end_ms - first_lyric_ms
+        } else if lrc_dur_ms > 0 && audio_dur_ms > lrc_dur_ms + 1500 && audio_dur_ms <= lrc_dur_ms + 15_000 {
+            let diff = audio_dur_ms - lrc_dur_ms;
+            if last_lyric_ms + diff <= audio_dur_ms {
+                diff
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        offset = offset.clamp(-15_000, 15_000);
+        if offset == 0 {
+            return Ok(format!("《{}》音频与歌词时间轴已对齐（无需偏移）。", title));
         }
-        let offset = (silence_end_ms - first_lyric_ms).clamp(-15_000, 15_000);
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         let mut settings = st.settings.clone();
         settings.lyric_offsets_ms.insert(target_id, offset);

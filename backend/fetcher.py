@@ -47,10 +47,36 @@ class MediaFetcher:
             print(f"Error querying LRCLIB: {e}", file=sys.stderr)
             return []
 
-    def download_audio(self, search_query, song_id):
+    @staticmethod
+    def _score_audio_candidate(entry, target_duration=None):
+        """Rank YouTube audio candidates by official-audio signals and LRCLIB duration match."""
+        if not isinstance(entry, dict):
+            return -1e9
+        title = (entry.get("title") or "").casefold()
+        channel = (entry.get("channel") or entry.get("uploader") or "").casefold()
+        dur = entry.get("duration")
+        score = 0.0
+        if "topic" in channel or "official audio" in title or "provided to youtube" in (entry.get("description") or "").casefold():
+            score += 60.0
+        if "audio" in title:
+            score += 15.0
+        for bad in ("music video", "official video", "mv", "live", "concert", "cover", "remix", "slowed", "reverb", "sped up", "karaoke", "instrumental", "reaction", "lyric video", "lyrics"):
+            if bad in title:
+                score -= 80.0
+        if target_duration and isinstance(dur, (int, float)) and dur > 0:
+            diff = abs(float(dur) - float(target_duration))
+            if diff <= 2.5:
+                score += 100.0 - diff * 5.0
+            elif diff <= 5.0:
+                score += 50.0 - diff * 4.0
+            else:
+                score -= diff * 4.0
+        return score
+
+    def download_audio(self, search_query, song_id, target_duration=None):
         """
-        Download YouTube audio using yt-dlp to media/{song_id}.mp3
-        Returns the relative path to the mp3.
+        Download YouTube audio using yt-dlp to media/{song_id}.mp3,
+        preferring official/Topic audio matching LRCLIB duration.
         """
         out_template = os.path.join(self.media_dir, f"{song_id}.%(ext)s")
         target_mp3 = os.path.join(self.media_dir, f"{song_id}.mp3")
@@ -78,10 +104,25 @@ class MediaFetcher:
         }
 
         try:
+            search_opts = {
+                "quiet": True,
+                "noplaylist": True,
+                "extract_flat": "in_playlist",
+            }
+            best_url = None
+            with yt_dlp.YoutubeDL(search_opts) as s_ydl:
+                info = s_ydl.extract_info(f"ytsearch6:{search_query} official audio", download=False)
+                entries = (info or {}).get("entries") or []
+                if entries:
+                    best = max(entries, key=lambda e: self._score_audio_candidate(e, target_duration))
+                    best_url = best.get("url") or best.get("webpage_url")
+                    if best_url and len(best_url) == 11 and "/" not in best_url:
+                        best_url = f"https://www.youtube.com/watch?v={best_url}"
+
+            target = best_url or f"ytsearch1:{search_query} official audio"
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                query = f"ytsearch1:{search_query} official audio"
-                print(f"Downloading audio with yt-dlp query: {query}")
-                ydl.download([query])
+                print(f"Downloading audio with yt-dlp target: {target}")
+                ydl.download([target])
 
             if os.path.exists(target_mp3):
                 return f"/media/{song_id}.mp3"

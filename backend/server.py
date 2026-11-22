@@ -115,7 +115,7 @@ def ingest_song():
 
     # Generate a unique slug for song
     safe_name = f"{artist}_{title}".replace(" ", "_").replace("/", "_")
-    audio_url = fetcher.download_audio(f"{artist} - {title}", safe_name)
+    audio_url = fetcher.download_audio(f"{artist} - {title}", safe_name, target_duration=duration)
 
     song_id = lib_mgr.add_song(
         title=title,
