@@ -2041,7 +2041,7 @@ async fn import_song_candidate(app: tauri::AppHandle, query: String) -> BotReply
     }).await.unwrap_or_else(|_| BotReply::text("入库未完成，请重试。"))
 }
 
-fn build_user_profile_summary(settings: &AppSettings, log: &StudyLog, song_count: usize) -> String {
+fn build_user_profile_summary(settings: &AppSettings, log: &StudyLog, songs: &[Song]) -> String {
     let mut parts = Vec::new();
     let level = if settings.study_level.trim().is_empty() { "未设置" } else { settings.study_level.trim() };
     parts.push(format!("英语水平：{}", level));
@@ -2054,16 +2054,15 @@ fn build_user_profile_summary(settings: &AppSettings, log: &StudyLog, song_count
     if !settings.user_profile.trim().is_empty() {
         parts.push(format!("补充背景：{}", settings.user_profile.trim()));
     }
-    let top_words: Vec<String> = log.top_words(5).into_iter().map(|w| w.word).collect();
-    if top_words.is_empty() {
-        parts.push(format!("学习统计：曲库 {} 首，已听 {} 首", song_count, log.songs.len()));
+    let titles: Vec<String> = songs.iter().take(20).map(|s| format!("《{}》({})", s.title, s.artist)).collect();
+    if titles.is_empty() {
+        parts.push("曲库暂无歌曲".to_string());
     } else {
-        parts.push(format!(
-            "学习统计：曲库 {} 首，已听 {} 首，常查生词：{}",
-            song_count,
-            log.songs.len(),
-            top_words.join("、")
-        ));
+        parts.push(format!("曲库共 {} 首（已听 {} 首）：{}", songs.len(), log.songs.len(), titles.join("、")));
+    }
+    let top_words: Vec<String> = log.top_words(5).into_iter().map(|w| w.word).collect();
+    if !top_words.is_empty() {
+        parts.push(format!("常查生词：{}", top_words.join("、")));
     }
     parts.join("；")
 }
@@ -2183,7 +2182,7 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
     }
 
     if low.contains("profile") || norm.contains("学习档案") || norm.contains("我的水平") || norm.contains("英语水平") || norm.contains("了解我") {
-        let summary = build_user_profile_summary(&st.settings, &st.log, st.songs.len());
+        let summary = build_user_profile_summary(&st.settings, &st.log, &st.songs);
         return Some(BotReply::with_actions(
             format!("我已经读取到你设置好的学习档案：\n{}", summary),
             vec![
@@ -2191,6 +2190,19 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
                 ("讲解当前句", "__explain_line__"),
                 ("去设置修改学习档案", "__open_settings__"),
             ],
+        ));
+    }
+    if norm.contains("有什么歌") || norm.contains("哪些歌") || norm.contains("歌单里") || norm.contains("曲库里") {
+        if st.songs.is_empty() {
+            return Some(BotReply::with_actions(
+                "你目前的曲库还是空的。",
+                vec![("推荐适合我的歌", "推荐")],
+            ));
+        }
+        let list: Vec<String> = st.songs.iter().enumerate().map(|(i, s)| format!("{}. {} — {} ({})", i + 1, s.title, s.artist, s.level_badge())).collect();
+        return Some(BotReply::with_actions(
+            format!("你曲库里目前有 {} 首歌：\n{}", st.songs.len(), list.join("\n")),
+            vec![("推荐还没入库的新歌", "换新歌推荐"), ("讲解当前句", "__explain_line__")],
         ));
     }
 
@@ -2265,20 +2277,36 @@ fn recommend_for_chat(songs: &[Song], log: &StudyLog, settings: &AppSettings, qu
 fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings, options: &Recommendation, history: &[ChatTurn]) -> BotReply {
     let level = options.level.as_deref().unwrap_or(&settings.study_level);
     let style = options.style.as_deref();
+    let in_library = |artist: &str, title: &str| {
+        songs.iter().any(|local| {
+            local.artist.eq_ignore_ascii_case(artist) && local.title.eq_ignore_ascii_case(title)
+        })
+    };
+    let in_history = |artist: &str, title: &str| {
+        let label = track_text(artist, title);
+        history.iter().any(|turn| turn.queries.contains(&label))
+    };
     let mut picks: Vec<_> = singo::PICKS.iter().filter(|song| {
-        let label = track_text(song.artist, song.title);
         (level.is_empty() || song.level.eq_ignore_ascii_case(level))
             && (!options.slow || song.slow)
             && style.is_none_or(|style| song.style == style)
-            && (!options.fresh || (!songs.iter().any(|local| {
-                local.artist.eq_ignore_ascii_case(song.artist) && local.title.eq_ignore_ascii_case(song.title)
-            }) && !history.iter().any(|turn| turn.queries.contains(&label))))
+            && !in_library(song.artist, song.title)
+            && !in_history(song.artist, song.title)
     }).collect();
+    // If all matching songs are already in library/history and user didn't strictly ask for fresh-only, fall back to un-recommended ones
+    if picks.is_empty() && !options.fresh {
+        picks = singo::PICKS.iter().filter(|song| {
+            (level.is_empty() || song.level.eq_ignore_ascii_case(level))
+                && (!options.slow || song.slow)
+                && style.is_none_or(|style| song.style == style)
+                && !in_history(song.artist, song.title)
+        }).collect();
+    }
     picks.sort_by_key(|song| {
         let plays = songs.iter().find(|local| {
             local.artist.eq_ignore_ascii_case(song.artist) && local.title.eq_ignore_ascii_case(song.title)
         }).and_then(|local| log.songs.get(&local.id)).map_or(0, |stat| stat.plays);
-        (song.style != settings.study_style, plays)
+        (in_library(song.artist, song.title), song.style != settings.study_style, plays)
     });
     if picks.is_empty() {
         return BotReply::text("现有推荐资料里没有同时符合这些条件的歌曲。可以换一个难度或曲风再问。");
@@ -2700,7 +2728,7 @@ fn bot_command_sync(
     let candidates = recent_track_candidates(history);
     let ai_mode = st.settings.ai_mode.clone();
     let level = st.settings.study_level.clone();
-    let profile = build_user_profile_summary(&st.settings, &st.log, st.songs.len());
+    let profile = build_user_profile_summary(&st.settings, &st.log, &st.songs);
     if trimmed == "讲这句" {
         if let Some(reference) = &lyric_hint {
             return BotReply::text(reference.clone());
