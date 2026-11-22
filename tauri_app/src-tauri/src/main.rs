@@ -374,6 +374,32 @@ fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+fn finish_splash_inner(app: &tauri::AppHandle) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.close();
+    }
+    let edge = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .lyric_dock;
+    if let Some(edge) = edge {
+        lyric_dock::startup(app, edge);
+    } else {
+        window_preferences::show_saved_windows(app);
+    }
+}
+
+#[tauri::command]
+fn finish_splash(app: tauri::AppHandle) {
+    finish_splash_inner(&app);
+}
+
 #[tauri::command]
 fn get_songs(state: State<'_, Mutex<AppState>>) -> Vec<Song> {
     let st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2475,12 +2501,11 @@ fn main() {
                 .build(app)?;
 
             window_preferences::setup(app.handle());
-            let edge = app.state::<Mutex<AppState>>().lock().unwrap_or_else(|e| e.into_inner()).settings.lyric_dock;
-            if let Some(edge) = edge {
-                lyric_dock::startup(app.handle(), edge);
-            } else {
-                window_preferences::show_saved_windows(app.handle());
-            }
+            let app_ready = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2400));
+                finish_splash_inner(&app_ready);
+            });
             spawn_resume_incomplete_translations(app.handle().clone());
 
             Ok(())
@@ -2496,6 +2521,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            finish_splash,
             get_songs,
             get_library_overview,
             retranslate_song,

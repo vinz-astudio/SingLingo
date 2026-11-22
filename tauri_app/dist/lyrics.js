@@ -1162,6 +1162,9 @@ async function init() {
     setTab("chat");
     onboardBox.style.display = "flex";
   }
+  setTimeout(() => {
+    invoke("finish_splash").catch(() => {});
+  }, 550);
 }
 
 init();

@@ -10,6 +10,21 @@
     "withGlobalTauri": true,
     "windows": [
       {
+        "label": "splash",
+        "title": "SingLingo",
+        "url": "splash.html",
+        "width": 320,
+        "height": 220,
+        "center": true,
+        "visible": true,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      },
+      {
         "label": "bot",
         "title": "SingLingo · Singo",
         "url": "index.html",
