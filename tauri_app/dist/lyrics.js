@@ -41,6 +41,7 @@ const libraryView = document.getElementById("libraryView");
 const libraryList = document.getElementById("libraryList");
 const libHint = document.getElementById("libHint");
 const btnRetranslateAll = document.getElementById("btnRetranslateAll");
+const chkAutoTranslate = document.getElementById("chkAutoTranslate");
 const settingsView = document.getElementById("settingsView");
 const chatMsgs = document.getElementById("chatMsgs");
 const chatInput = document.getElementById("chatInput");
@@ -158,7 +159,7 @@ async function loadLibraryOverview() {
     const playBtn = document.createElement("button");
     playBtn.type = "button";
     playBtn.className = "lib-btn";
-    playBtn.textContent = "▶ 播放";
+    playBtn.innerHTML = `<svg class="ui-ico" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>播放</span>`;
     playBtn.addEventListener("click", async () => {
       await invoke("load_song", { idx: item.idx }).catch(() => {});
       setTab("lyrics");
@@ -167,7 +168,7 @@ async function loadLibraryOverview() {
     const retransBtn = document.createElement("button");
     retransBtn.type = "button";
     retransBtn.className = "lib-btn primary";
-    retransBtn.textContent = "🔄 更新翻译";
+    retransBtn.innerHTML = `<svg class="ui-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span>更新翻译</span>`;
     retransBtn.title = "使用当前设置的 AI 模型从头到尾更新整首翻译并保存复用";
     retransBtn.addEventListener("click", async () => {
       const msg = await invoke("retranslate_song", { songIdx: item.idx, force: true }).catch(() => "触发失败");
@@ -178,7 +179,7 @@ async function loadLibraryOverview() {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "lib-btn danger";
-    delBtn.textContent = "🗑 删除";
+    delBtn.innerHTML = `<svg class="ui-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path></svg><span>删除</span>`;
     delBtn.addEventListener("click", async () => {
       const msg = await invoke("delete_song", { songIdx: item.idx }).catch((e) => String(e));
       if (libHint) libHint.textContent = msg;
@@ -463,6 +464,7 @@ async function loadSettingsIntoUi() {
   studyIelts.value = s.study_ielts || "";
   studyStyle.value = s.study_style || "";
   if (userProfileInput) userProfileInput.value = s.user_profile || "";
+  if (chkAutoTranslate) chkAutoTranslate.checked = s.auto_translate_on_startup !== false;
   document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
@@ -516,6 +518,7 @@ async function persistSettings() {
       studyStyle: studyStyle.value,
       studyIelts: studyIelts.validity.valid ? studyIelts.value : undefined,
       userProfile: userProfileInput ? userProfileInput.value : undefined,
+      autoTranslateOnStartup: chkAutoTranslate ? chkAutoTranslate.checked : undefined,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
@@ -622,13 +625,22 @@ studyStyle.addEventListener("change", persistSettings);
 if (userProfileInput) {
   userProfileInput.addEventListener("change", async () => {
     await persistSettings();
-    if (profileSaveHint) profileSaveHint.textContent = "✅ 已保存至 AI 记忆";
+    if (profileSaveHint) profileSaveHint.textContent = "已保存至 AI 记忆";
   });
 }
 if (saveProfileBtn) {
   saveProfileBtn.addEventListener("click", async () => {
     await persistSettings();
-    if (profileSaveHint) profileSaveHint.textContent = "✅ 已保存至 AI 记忆";
+    if (profileSaveHint) profileSaveHint.textContent = "已保存至 AI 记忆";
+  });
+}
+if (chkAutoTranslate) {
+  chkAutoTranslate.addEventListener("change", async () => {
+    await persistSettings();
+    if (chkAutoTranslate.checked) {
+      const msg = await invoke("retranslate_all_songs", { force: false }).catch(() => "");
+      if (libHint && msg) libHint.textContent = msg;
+    }
   });
 }
 
@@ -748,11 +760,11 @@ function updateChromeForHeight() {
   articleScroll.style.display = eff === "article" ? "flex" : "none";
 
   if (lyricMode === "auto") {
-    btnMode.textContent = eff === "line" ? "✨ 自动·逐句" : "✨ 自动·文章";
+    btnMode.textContent = eff === "line" ? "自动·逐句" : "自动·文章";
   } else if (lyricMode === "line") {
-    btnMode.textContent = "💬 逐句";
+    btnMode.textContent = "逐句";
   } else {
-    btnMode.textContent = "📄 文章";
+    btnMode.textContent = "文章";
   }
 }
 
@@ -815,7 +827,7 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       document.getElementById("tipEn").textContent = res.definition || "";
 
       if (res.phrase_match) {
-        tipPhrase.textContent = `🔗 词组搭配：${res.phrase_match}`;
+        tipPhrase.textContent = `词组搭配：${res.phrase_match}`;
         tipPhrase.style.display = "block";
         clearComboHighlight();
         (res.matched_indices || []).forEach((mi) => {
@@ -827,7 +839,7 @@ function attachWordHover(el, tok, line, tokIdx, container) {
         tipContext.textContent = res.context_note;
         tipContext.style.display = "block";
       } else if (currentAiMode !== "off") {
-        tipContext.textContent = "🤖 Singo 正在结合本句语境解析…";
+        tipContext.textContent = "Singo 正在结合本句语境解析…";
         tipContext.style.display = "block";
       }
 
@@ -840,7 +852,7 @@ function attachWordHover(el, tok, line, tokIdx, container) {
         })
           .then((aiNote) => {
             if (aiNote && tooltip.style.display === "block" && el.dataset.activeHover === hoverToken) {
-              tipContext.textContent = `🤖 Singo 按本句语境判断：${aiNote}`;
+              tipContext.textContent = `Singo 按本句语境判断：${aiNote}`;
               tipContext.style.display = "block";
             }
           })
@@ -905,13 +917,13 @@ function renderTokensInto(container, line, lineIdx) {
       if (didPause) pausedByHover = true;
       const tipPhrase = document.getElementById("tipPhrase");
       const tipContext = document.getElementById("tipContext");
-      document.getElementById("tipWord").textContent = "💡 整句对照理解";
+      document.getElementById("tipWord").textContent = "整句对照理解";
       document.getElementById("tipPhon").textContent = songs[state.song_idx]?.title || "";
       document.getElementById("tipLevel").textContent = "";
       tipPhrase.style.display = "none";
       document.getElementById("tipZh").textContent = line.raw_text || "";
       document.getElementById("tipEn").textContent = "";
-      tipContext.textContent = "🤖 Singo 正在结合上下句解析…";
+      tipContext.textContent = "Singo 正在结合上下句解析…";
       tipContext.style.display = "block";
       positionTooltip(e.clientX, e.clientY);
       tooltip.style.display = "block";
@@ -943,7 +955,7 @@ function renderSongLyrics(song) {
   articleScroll.innerHTML = "";
   if (!song) return;
   compactTitle.textContent = song.title;
-  grammarBanner.textContent = song.grammar_focus ? `🎯 ${song.grammar_focus}` : "";
+  grammarBanner.textContent = song.grammar_focus ? `语法重点：${song.grammar_focus}` : "";
   song.analysis.lines.forEach((line, idx) => {
     const div = document.createElement("div");
     div.className = "lyric-line";
@@ -1025,7 +1037,7 @@ function applyState(s) {
     renderSongLyrics(song);
   }
 
-  singingBadge.textContent = state.is_playing ? "🎙 Bot 正在唱" : "💬 逐句模式";
+  singingBadge.textContent = state.is_playing ? "Bot 正在唱" : "逐句模式";
   if (s.active_line_idx !== lastRenderedLineIdx) {
     lastRenderedLineIdx = s.active_line_idx;
     renderLineFocus(song);

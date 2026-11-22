@@ -10,12 +10,12 @@
     <div class="drag-pill-bar" data-tauri-drag-region title="按住此处或卡片空白处拖拽移动"></div>
     <div class="lyrics-header" data-tauri-drag-region>
       <div class="tab-group">
-        <button id="tabLyrics" class="tab-btn active">📜 歌词</button>
-        <button id="tabChat" class="tab-btn">伴学</button>
-        <button id="tabLibrary" class="tab-btn">📚 曲库</button>
-        <button id="tabSettings" class="tab-btn">⚙ 设置</button>
+        <button id="tabLyrics" class="tab-btn active"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg><span>歌词</span></button>
+        <button id="tabChat" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg><span>伴学</span></button>
+        <button id="tabLibrary" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>曲库</span></button>
+        <button id="tabSettings" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>设置</span></button>
       </div>
-      <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">✨ 自动</button>
+      <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">自动</button>
       <select id="levelFilter" class="glass-select" aria-label="筛选歌词词汇参考级别">
         <option value="ALL">全部</option>
         <option value="A1">A1</option>
@@ -36,9 +36,13 @@
     <div id="libraryView" class="card-view library-view" style="display:none;">
       <div class="lib-head">
         <div class="lib-head-row">
-          <span class="lib-title">📚 曲库与整句预译管理</span>
-          <button id="btnRetranslateAll" type="button" class="lib-btn primary">✨ 一键更新全部翻译</button>
+          <span class="lib-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>曲库与整句预译管理</span></span>
+          <button id="btnRetranslateAll" type="button" class="lib-btn primary"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span>一键更新全部翻译</span></button>
         </div>
+        <label class="lib-auto-opt">
+          <input id="chkAutoTranslate" type="checkbox" checked />
+          <span>打开工具时默认自动继续未完成的整句翻译</span>
+        </label>
         <span id="libHint" class="lib-hint">下载后默认后台预译并保存复用；可按当前 AI 模型一键更新全部翻译。</span>
       </div>
       <div id="libraryList" class="lib-list"></div>
@@ -127,12 +131,12 @@
       </label>
       <label class="set-toggle-card">
         <div>
-          <div class="set-card-title">📝 生词主动小考</div>
+          <div class="set-card-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg><span>生词主动小考</span></div>
           <div class="set-card-desc">在换歌间隙或工具空闲时，抽查你悬停记录过的生词。</div>
         </div>
         <input id="setQuizEnabled" type="checkbox" checked />
       </label>
-      <div class="set-section-title">👤 用户 Profile（AI 认识与记忆）</div>
+      <div class="set-section-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg><span>用户 Profile（AI 认识与记忆）</span></div>
       <div class="set-profile-card">
         <div class="set-card-desc">AI（Singo）会在对话、讲解歌词与推荐时读取此 Profile，用来认识你并记住你的背景、目标与偏好。</div>
         <textarea id="userProfileInput" class="profile-textarea" rows="3" maxlength="800" placeholder="例如：我是软件工程师，正在准备雅思 7.0，喜欢摇滚和民谣，希望重点讲解地道连读、俚语和实用搭配。"></textarea>
@@ -146,7 +150,7 @@
     <!-- Proactive Vocabulary Mini-Quiz Card -->
     <div id="quizBox" class="quiz-box" style="display:none;">
       <div class="quiz-head">
-        <span>📝 生词小考</span>
+        <span><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg><span>生词小考</span></span>
         <button id="btnDisableQuiz" class="chip">关闭小考</button>
       </div>
       <div id="quizWord" class="quiz-word"></div>
@@ -163,7 +167,7 @@
       <div id="grammarBanner" class="grammar-banner"></div>
 
       <div id="lineFocusBox" class="line-focus-box" style="display:none;">
-        <div id="singingBadge" class="singing-badge">🎙 Bot 正在唱</div>
+        <div id="singingBadge" class="singing-badge">正在唱</div>
         <div id="focusTokens" class="focus-tokens"></div>
         <div id="nextPreview" class="next-preview"></div>
       </div>
@@ -198,20 +202,20 @@
     <!-- Integrated AI Chat View -->
     <div id="chatView" class="card-view" style="display:none;">
       <div class="chip-row">
-        <button class="chip" data-cmd="推荐">✨ 推荐</button>
+        <button class="chip" data-cmd="推荐"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg><span>推荐</span></button>
         <button id="chatLyricExplain" class="chip" type="button" disabled>讲解当前句</button>
         <button class="chip" data-cmd="词汇依据">词汇依据</button>
         <button class="chip" data-cmd="学习档案">学习档案</button>
-        <button class="chip" data-cmd="常查词">📖 常查词</button>
+        <button class="chip" data-cmd="常查词"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span>常查词</span></button>
         <button class="chip" data-cmd="学习进度">学习进度</button>
         <button class="chip" data-cmd="随机">随机</button>
-        <button id="clearChat" class="chip" type="button" title="清除当前对话历史">🗑 清空对话</button>
+        <button id="clearChat" class="chip" type="button" title="清除当前对话历史"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg><span>清空对话</span></button>
       </div>
       <div id="chatMsgs" class="chat-msgs">
       </div>
       <!-- Guided Onboarding Card (auto-shown when library is empty or via button) -->
       <div id="onboardBox" class="onboard-box" style="display:none;">
-        <div class="onboard-title">🎵 欢迎来到 SingLingo！我是 Singo</div>
+        <div class="onboard-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>欢迎来到 SingLingo！我是 Singo</span></div>
         <div class="onboard-sub">选一下你的目标与喜好，我来为你匹配第一批英语歌：</div>
         <div class="onboard-row">
           <span>当前基础</span>

@@ -590,6 +590,28 @@ fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
     });
 }
 
+fn spawn_resume_incomplete_translations(app: tauri::AppHandle) {
+    let (ai_mode, auto_resume, count) = {
+        let state = app.state::<Mutex<AppState>>();
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            st.settings.ai_mode.clone(),
+            st.settings.auto_translate_on_startup,
+            st.songs.len(),
+        )
+    };
+    if ai_mode == "off" || !auto_resume || count == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        for idx in 0..count {
+            precache_song_sync(&app, idx);
+        }
+        let _ = app.emit("library-updated", ());
+    });
+}
+
 #[tauri::command]
 fn load_song(
     app: tauri::AppHandle,
@@ -923,6 +945,7 @@ fn save_settings(
     study_style: Option<String>,
     study_ielts: Option<String>,
     user_profile: Option<String>,
+    auto_translate_on_startup: Option<bool>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -945,6 +968,9 @@ fn save_settings(
     }
     if let Some(profile) = user_profile {
         st.settings.user_profile = profile.trim().chars().take(800).collect();
+    }
+    if let Some(auto_trans) = auto_translate_on_startup {
+        st.settings.auto_translate_on_startup = auto_trans;
     }
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
@@ -2455,6 +2481,7 @@ fn main() {
             } else {
                 window_preferences::show_saved_windows(app.handle());
             }
+            spawn_resume_incomplete_translations(app.handle().clone());
 
             Ok(())
         })

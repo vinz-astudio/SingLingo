@@ -95,8 +95,8 @@ function attachDockWordHover(span, tok, tokIdx, state) {
       const baseCtx =
         res.context_note ||
         (currentAiMode !== "off"
-          ? "🤖 Singo 正在按当前歌词句意解析…"
-          : "🪶 纯本地模式：未启用 AI 语境解析");
+          ? "Singo 正在按当前歌词句意解析…"
+          : "纯本地模式：未启用 AI 语境解析");
       await invoke("show_dock_tip", {
         clientX,
         payload: {
@@ -121,7 +121,7 @@ function attachDockWordHover(span, tok, tokIdx, state) {
                   phonetic: res.phonetic || tok.phonetic || "",
                   phrase: res.phrase_match || "",
                   zh: res.zh_explain || "",
-                  ctx: `🤖 Singo 按当前歌词句意判断：${aiNote}`,
+                  ctx: `Singo 按当前歌词句意判断：${aiNote}`,
                 },
               }).catch(() => {});
             }
@@ -186,11 +186,11 @@ function renderSlidingLyrics(state) {
           await invoke("show_dock_tip", {
             clientX: cx,
             payload: {
-              word: "💡 整句对照理解",
+              word: "整句对照理解",
               phonetic: state.song_title || "",
               phrase: "",
               zh: state.text || "",
-              ctx: "🤖 Singo 正在结合上下句解析…",
+              ctx: "Singo 正在结合上下句解析…",
             },
           }).catch(() => {});
           const msg = await invoke("explain_line_with_context", { lineIdx: state.line_idx }).catch(
@@ -199,7 +199,7 @@ function renderSlidingLyrics(state) {
           await invoke("show_dock_tip", {
             clientX: cx,
             payload: {
-              word: "💡 整句对照理解",
+              word: "整句对照理解",
               phonetic: state.song_title || "",
               phrase: "",
               zh: state.text || "",

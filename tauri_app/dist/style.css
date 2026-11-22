@@ -1030,5 +1030,26 @@ html, body {
   gap: 8px;
 }
 
+.ui-ico {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+.tab-btn, .chip, .mode-pill, .lib-btn, .lm-btn, .set-card-title, .set-section-title, .lib-title, .quiz-head span, .onboard-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.lib-auto-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+.lib-auto-opt input { accent-color: #a855f7; }
+
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 999px; }

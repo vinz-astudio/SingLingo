@@ -684,6 +684,8 @@ pub struct AppSettings {
     pub study_ielts: String,
     #[serde(default)]
     pub user_profile: String,
+    #[serde(default = "default_true")]
+    pub auto_translate_on_startup: bool,
     #[serde(default = "default_loop_mode")]
     pub loop_mode: String,
     #[serde(default)]
@@ -720,6 +722,7 @@ impl Default for AppSettings {
             study_style: String::new(),
             study_ielts: String::new(),
             user_profile: String::new(),
+            auto_translate_on_startup: true,
             loop_mode: default_loop_mode(),
             windows: Default::default(),
             lyric_offsets_ms: BTreeMap::new(),

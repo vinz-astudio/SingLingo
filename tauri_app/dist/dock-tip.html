@@ -50,7 +50,7 @@
       document.getElementById("w").textContent = payload.word || "";
       document.getElementById("p").textContent = payload.phonetic || "";
       const ph = document.getElementById("ph");
-      if (payload.phrase) { ph.textContent = "🔗 " + payload.phrase; ph.style.display = "block"; }
+      if (payload.phrase) { ph.textContent = "词组搭配：" + payload.phrase; ph.style.display = "block"; }
       else { ph.style.display = "none"; }
       document.getElementById("zh").textContent = payload.zh || "";
       document.getElementById("ctx").textContent = payload.ctx || "";
