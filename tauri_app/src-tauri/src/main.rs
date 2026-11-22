@@ -503,6 +503,7 @@ struct DockPlayback {
     line_end_ms: u64,
     loop_mode: String,
     volume: u32,
+    lyric_offset_ms: i32,
 }
 
 #[tauri::command]
@@ -575,6 +576,7 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
         line_end_ms,
         loop_mode: st.loop_mode.clone(),
         volume: st.audio.volume,
+        lyric_offset_ms: st.current_song().map_or(0, |song| st.lyric_offset(song)),
     })
 }
 

@@ -14,6 +14,9 @@ const volBox = document.getElementById("dockVolBox");
 const volSlider = document.getElementById("dockVol");
 const dockFontDec = document.getElementById("dockFontDec");
 const dockFontInc = document.getElementById("dockFontInc");
+const dockSyncEarly = document.getElementById("dockSyncEarly");
+const dockSyncReset = document.getElementById("dockSyncReset");
+const dockSyncLate = document.getElementById("dockSyncLate");
 const moreBtn = document.getElementById("dockMore");
 const edgeControl = document.getElementById("dockEdge");
 const expand = document.getElementById("dockExpand");
@@ -440,6 +443,15 @@ async function refresh() {
         dockSongTitle.title = titleText;
       }
     }
+    if (dockSyncReset) {
+      const offMs = Number(state.lyric_offset_ms || 0);
+      dockSyncReset.hidden = offMs === 0;
+      if (offMs !== 0) {
+        const sec = (offMs / 1000).toFixed(1);
+        dockSyncReset.textContent = `${offMs > 0 ? "+" : ""}${sec}s`;
+        dockSyncReset.title = `当前歌词偏移 ${offMs > 0 ? "+" : ""}${sec}s（点击重置为 0）`;
+      }
+    }
     dockCurTime.textContent = fmtSec(state.pos_ms);
     dockTotTime.textContent = fmtSec(state.len_ms);
     if (!scrubbing && state.len_ms > 0) {
@@ -545,6 +557,10 @@ volSlider.addEventListener("input", () => {
   invoke("set_volume", { vol: Number(volSlider.value) });
 });
 
+if (dockSyncEarly) dockSyncEarly.addEventListener("click", () => act("shift_lyric_offset", { stepMs: -500 }));
+if (dockSyncLate) dockSyncLate.addEventListener("click", () => act("shift_lyric_offset", { stepMs: 500 }));
+if (dockSyncReset) dockSyncReset.addEventListener("click", () => act("shift_lyric_offset", { stepMs: 0 }));
+
 dockScrub.addEventListener("mousedown", () => { scrubbing = true; });
 dockScrub.addEventListener("input", () => {
   if (currentState?.len_ms) {
@@ -554,7 +570,7 @@ dockScrub.addEventListener("input", () => {
 dockScrub.addEventListener("change", () => {
   scrubbing = false;
   const len = currentState?.len_ms || 1;
-  act("seek_ms", { ms: Math.round((Number(dockScrub.value) / 1000) * len) });
+  act("seek_ms", { ms: Math.round((Number(dockScrub.value) / 1000) * len), autoPlay: true });
 });
 
 // Mousewheel on Bar lyrics: scroll up/left -> prev line, down/right -> next line

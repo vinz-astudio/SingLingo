@@ -123,6 +123,12 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   background: rgba(129, 140, 248, 0.22);
   color: #ffffff;
 }
+.dock-sync-badge[hidden] { display: none; }
+.dock-sync-badge {
+  color: #a5b4fc;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
 .lyrics {
   position: relative;
   flex: 1;
