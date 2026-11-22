@@ -544,6 +544,7 @@ const chkAutoLaunch = document.getElementById("chkAutoLaunch");
 const envStatusText = document.getElementById("envStatusText");
 const btnCheckEnv = document.getElementById("btnCheckEnv");
 const btnCheckUpdate = document.getElementById("btnCheckUpdate");
+const btnInstallUpdate = document.getElementById("btnInstallUpdate");
 
 let currentDockFontSize = 14;
 let currentCardFontSize = 14;
@@ -921,12 +922,37 @@ if (btnCheckUpdate) {
     if (envStatusText) envStatusText.textContent = "正在检查 GitHub 最新版本…";
     const res = await invoke("check_app_update").catch(() => null);
     if (envStatusText && res) {
-      envStatusText.textContent = res.ok
-        ? `当前 v${res.current} · 最新版本 ${res.latest}（可在 ${res.url} 下载最新安装包）`
-        : `当前 v${res.current} · 检查更新失败，请稍后重试。`;
+      if (res.ok && res.has_update) {
+        envStatusText.textContent = `发现新版 ${res.latest}（当前 v${res.current}），点击「立即下载更新」可自动覆盖安装。`;
+        if (btnInstallUpdate) btnInstallUpdate.hidden = false;
+      } else if (res.ok) {
+        envStatusText.textContent = `当前 v${res.current} 已是最新版本（${res.latest}）。`;
+      } else {
+        envStatusText.textContent = `当前 v${res.current} · 检查更新失败，请稍后重试。`;
+      }
     }
   });
 }
+if (btnInstallUpdate) {
+  btnInstallUpdate.addEventListener("click", async () => {
+    btnInstallUpdate.disabled = true;
+    if (envStatusText) envStatusText.textContent = "正在下载新版安装包，完成后将自动启动更新…";
+    try {
+      await invoke("download_and_run_update");
+    } catch (e) {
+      if (envStatusText) envStatusText.textContent = String(e || "更新下载失败，请稍后重试。");
+      btnInstallUpdate.disabled = false;
+    }
+  });
+}
+listen("app-update-available", (e) => {
+  const { current, latest } = e.payload || {};
+  if (envStatusText && latest) {
+    envStatusText.textContent = `发现新版 ${latest}（当前 v${current || "1.0.0"}），可在「设置」点击「立即下载更新」。`;
+  }
+  if (btnInstallUpdate) btnInstallUpdate.hidden = false;
+  appendMsg(`发现 SingLingo 新版本 ${latest}（当前 v${current || "1.0.0"}），请前往「设置 → 检查更新」一键升级。`, false);
+});
 if (btnCardSpeed) {
   btnCardSpeed.addEventListener("click", () => {
     const speeds = [0.75, 0.85, 1.0, 1.25];
