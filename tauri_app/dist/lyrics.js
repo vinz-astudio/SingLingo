@@ -410,6 +410,28 @@ const studyStyle = document.getElementById("studyStyle");
 const userProfileInput = document.getElementById("userProfileInput");
 const saveProfileBtn = document.getElementById("saveProfileBtn");
 const profileSaveHint = document.getElementById("profileSaveHint");
+const btnCardFontDec = document.getElementById("btnCardFontDec");
+const btnCardFontInc = document.getElementById("btnCardFontInc");
+const dockFontSlider = document.getElementById("dockFontSlider");
+const dockFontVal = document.getElementById("dockFontVal");
+const cardFontSlider = document.getElementById("cardFontSlider");
+const cardFontVal = document.getElementById("cardFontVal");
+
+let currentDockFontSize = 14;
+let currentCardFontSize = 14;
+function applyFontSizesToUi(dockSz, cardSz) {
+  if (dockSz != null) {
+    currentDockFontSize = Math.max(11, Math.min(22, Number(dockSz) || 14));
+    if (dockFontSlider) dockFontSlider.value = String(currentDockFontSize);
+    if (dockFontVal) dockFontVal.textContent = `${currentDockFontSize} px`;
+  }
+  if (cardSz != null) {
+    currentCardFontSize = Math.max(11, Math.min(22, Number(cardSz) || 14));
+    document.documentElement.style.setProperty("--card-font-size", `${currentCardFontSize}px`);
+    if (cardFontSlider) cardFontSlider.value = String(currentCardFontSize);
+    if (cardFontVal) cardFontVal.textContent = `${currentCardFontSize} px`;
+  }
+}
 const quizBox = document.getElementById("quizBox");
 const quizWord = document.getElementById("quizWord");
 const quizMeta = document.getElementById("quizMeta");
@@ -465,6 +487,7 @@ async function loadSettingsIntoUi() {
   studyStyle.value = s.study_style || "";
   if (userProfileInput) userProfileInput.value = s.user_profile || "";
   if (chkAutoTranslate) chkAutoTranslate.checked = s.auto_translate_on_startup !== false;
+  applyFontSizesToUi(s.dock_font_size || 14, s.card_font_size || 14);
   document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
@@ -519,6 +542,8 @@ async function persistSettings() {
       studyIelts: studyIelts.validity.valid ? studyIelts.value : undefined,
       userProfile: userProfileInput ? userProfileInput.value : undefined,
       autoTranslateOnStartup: chkAutoTranslate ? chkAutoTranslate.checked : undefined,
+      dockFontSize: currentDockFontSize,
+      cardFontSize: currentCardFontSize,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
@@ -643,6 +668,29 @@ if (chkAutoTranslate) {
     }
   });
 }
+if (btnCardFontDec) {
+  btnCardFontDec.addEventListener("click", () => {
+    applyFontSizesToUi(null, currentCardFontSize - 1);
+    return persistSettings();
+  });
+}
+if (btnCardFontInc) {
+  btnCardFontInc.addEventListener("click", () => {
+    applyFontSizesToUi(null, currentCardFontSize + 1);
+    return persistSettings();
+  });
+}
+if (dockFontSlider) {
+  dockFontSlider.addEventListener("input", () => applyFontSizesToUi(dockFontSlider.value, null));
+  dockFontSlider.addEventListener("change", persistSettings);
+}
+if (cardFontSlider) {
+  cardFontSlider.addEventListener("input", () => applyFontSizesToUi(null, cardFontSlider.value));
+  cardFontSlider.addEventListener("change", persistSettings);
+}
+listen("font-size-updated", (e) => {
+  if (e?.payload) applyFontSizesToUi(e.payload.dock_font_size, e.payload.card_font_size);
+});
 
 function showQuiz(q) {
   if (!q || quizVisible) return;

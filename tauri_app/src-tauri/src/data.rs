@@ -686,6 +686,10 @@ pub struct AppSettings {
     pub user_profile: String,
     #[serde(default = "default_true")]
     pub auto_translate_on_startup: bool,
+    #[serde(default = "default_font_size")]
+    pub dock_font_size: u32,
+    #[serde(default = "default_font_size")]
+    pub card_font_size: u32,
     #[serde(default = "default_loop_mode")]
     pub loop_mode: String,
     #[serde(default)]
@@ -711,6 +715,9 @@ fn default_true() -> bool {
 fn default_volume() -> u32 {
     45
 }
+fn default_font_size() -> u32 {
+    14
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -723,6 +730,8 @@ impl Default for AppSettings {
             study_ielts: String::new(),
             user_profile: String::new(),
             auto_translate_on_startup: true,
+            dock_font_size: default_font_size(),
+            card_font_size: default_font_size(),
             loop_mode: default_loop_mode(),
             windows: Default::default(),
             lyric_offsets_ms: BTreeMap::new(),

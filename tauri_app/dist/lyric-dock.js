@@ -10,6 +10,8 @@ const loopBtn = document.getElementById("dockLoop");
 const volBtn = document.getElementById("dockVolBtn");
 const volBox = document.getElementById("dockVolBox");
 const volSlider = document.getElementById("dockVol");
+const dockFontDec = document.getElementById("dockFontDec");
+const dockFontInc = document.getElementById("dockFontInc");
 const moreBtn = document.getElementById("dockMore");
 const edgeControl = document.getElementById("dockEdge");
 const expand = document.getElementById("dockExpand");
@@ -22,6 +24,32 @@ const dockScrub = document.getElementById("dockScrub");
 const dockCurTime = document.getElementById("dockCurTime");
 const dockTotTime = document.getElementById("dockTotTime");
 const notice = document.getElementById("dockNotice");
+
+let currentDockFontSize = 14;
+function applyDockFontSize(sz) {
+  currentDockFontSize = Math.max(11, Math.min(22, Number(sz) || 14));
+  document.documentElement.style.setProperty("--dock-font-size", `${currentDockFontSize}px`);
+}
+async function stepDockFontSize(delta) {
+  const next = Math.max(11, Math.min(22, currentDockFontSize + delta));
+  applyDockFontSize(next);
+  const s = await invoke("get_settings").catch(() => null);
+  if (s) {
+    await invoke("save_settings", {
+      aiMode: s.ai_mode || "off",
+      quizEnabled: s.quiz_enabled !== false,
+      dockFontSize: next,
+    }).catch(() => {});
+  }
+}
+if (dockFontDec) dockFontDec.addEventListener("click", () => stepDockFontSize(-1));
+if (dockFontInc) dockFontInc.addEventListener("click", () => stepDockFontSize(1));
+listen("font-size-updated", (e) => {
+  if (e?.payload?.dock_font_size) applyDockFontSize(e.payload.dock_font_size);
+});
+invoke("get_settings").then((s) => {
+  if (s?.dock_font_size) applyDockFontSize(s.dock_font_size);
+}).catch(() => {});
 
 const SVG_PLAY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 19 12 6 20 6 4"></polygon></svg>`;
 const SVG_PAUSE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;

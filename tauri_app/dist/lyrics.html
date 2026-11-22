@@ -16,6 +16,10 @@
         <button id="tabSettings" class="tab-btn"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>设置</span></button>
       </div>
       <button id="btnMode" class="mode-pill" title="点击切换：自动 / 逐句 / 文章">自动</button>
+      <div class="font-step-group" title="调整歌词与翻译界面字号">
+        <button id="btnCardFontDec" class="font-step-btn" type="button" title="缩小歌词与翻译字号">A-</button>
+        <button id="btnCardFontInc" class="font-step-btn" type="button" title="放大歌词与翻译字号">A+</button>
+      </div>
       <select id="levelFilter" class="glass-select" aria-label="筛选歌词词汇参考级别">
         <option value="ALL">全部</option>
         <option value="A1">A1</option>
@@ -136,6 +140,23 @@
         </div>
         <input id="setQuizEnabled" type="checkbox" checked />
       </label>
+      <div class="set-section-title">字体大小设置</div>
+      <div class="set-profile-card">
+        <label class="set-font-row">
+          <span>歌词条 (Bar) 字号</span>
+          <div class="set-font-ctrl">
+            <input id="dockFontSlider" type="range" min="11" max="22" step="1" value="14" />
+            <span id="dockFontVal" class="set-font-val">14 px</span>
+          </div>
+        </label>
+        <label class="set-font-row">
+          <span>歌词与翻译界面字号</span>
+          <div class="set-font-ctrl">
+            <input id="cardFontSlider" type="range" min="11" max="22" step="1" value="14" />
+            <span id="cardFontVal" class="set-font-val">14 px</span>
+          </div>
+        </label>
+      </div>
       <div class="set-section-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg><span>用户 Profile（AI 认识与记忆）</span></div>
       <div class="set-profile-card">
         <div class="set-card-desc">AI（Singo）会在对话、讲解歌词与推荐时读取此 Profile，用来认识你并记住你的背景、目标与偏好。</div>

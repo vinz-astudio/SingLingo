@@ -972,6 +972,8 @@ fn save_settings(
     study_ielts: Option<String>,
     user_profile: Option<String>,
     auto_translate_on_startup: Option<bool>,
+    dock_font_size: Option<u32>,
+    card_font_size: Option<u32>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -998,9 +1000,27 @@ fn save_settings(
     if let Some(auto_trans) = auto_translate_on_startup {
         st.settings.auto_translate_on_startup = auto_trans;
     }
+    let mut font_changed = false;
+    if let Some(sz) = dock_font_size {
+        let clamped = sz.clamp(11, 22);
+        if st.settings.dock_font_size != clamped {
+            st.settings.dock_font_size = clamped;
+            font_changed = true;
+        }
+    }
+    if let Some(sz) = card_font_size {
+        let clamped = sz.clamp(11, 22);
+        if st.settings.card_font_size != clamped {
+            st.settings.card_font_size = clamped;
+            font_changed = true;
+        }
+    }
     st.settings.save(&st.media_dir);
     let saved = st.settings.clone();
     drop(st);
+    if font_changed {
+        let _ = app.emit("font-size-updated", saved.clone());
+    }
     if level_changed { let _ = app.emit("lyrics-profile-updated", ()); }
     if changed {
         ai.lock().unwrap_or_else(|e| e.into_inner()).select(&saved.ai_mode);

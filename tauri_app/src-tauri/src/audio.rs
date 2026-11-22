@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
 
 use crate::loudness::Loudness;
 
@@ -18,8 +19,115 @@ fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+fn mci_raw(cmd: &str) -> (u32, String) {
+    let wcmd = to_wide(cmd);
+    let mut buf = [0u16; 256];
+    let err = unsafe { mciSendStringW(wcmd.as_ptr(), buf.as_mut_ptr(), 255, 0) };
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let out = String::from_utf16_lossy(&buf[..len]);
+    (err, out)
+}
+
+enum MciOp {
+    Open {
+        path: String,
+        vol_mci: u32,
+        speed_mci: u32,
+        reply: Sender<(bool, u64)>,
+    },
+    Play {
+        from_ms: Option<u64>,
+        reply: Sender<bool>,
+    },
+    Pause,
+    Resume {
+        reply: Sender<bool>,
+    },
+    Seek {
+        ms: u64,
+        playing: bool,
+        reply: Sender<bool>,
+    },
+    SetVolume(u32),
+    SetSpeed(u32),
+    PositionMs(Sender<u64>),
+    IsStopped(Sender<bool>),
+    Close,
+}
+
+fn spawn_mci_worker() -> Sender<MciOp> {
+    let (tx, rx) = mpsc::channel::<MciOp>();
+    std::thread::spawn(move || {
+        const ALIAS: &str = "songenglish_mci";
+        while let Ok(op) = rx.recv() {
+            match op {
+                MciOp::Open { path, vol_mci, speed_mci, reply } => {
+                    let _ = mci_raw(&format!("stop {ALIAS}"));
+                    let _ = mci_raw(&format!("close {ALIAS}"));
+                    let _ = mci_raw("close all");
+                    let (err, _) = mci_raw(&format!("open \"{path}\" type mpegvideo alias {ALIAS}"));
+                    if err != 0 {
+                        let _ = reply.send((false, 0));
+                        continue;
+                    }
+                    let _ = mci_raw(&format!("set {ALIAS} time format milliseconds"));
+                    let _ = mci_raw(&format!("setaudio {ALIAS} volume to {vol_mci}"));
+                    let _ = mci_raw(&format!("set {ALIAS} speed {speed_mci}"));
+                    let (_, len_s) = mci_raw(&format!("status {ALIAS} length"));
+                    let len = len_s.trim().parse::<u64>().unwrap_or(0);
+                    let _ = reply.send((true, len));
+                }
+                MciOp::Play { from_ms, reply } => {
+                    let (err, _) = if let Some(ms) = from_ms {
+                        mci_raw(&format!("play {ALIAS} from {ms}"))
+                    } else {
+                        mci_raw(&format!("play {ALIAS}"))
+                    };
+                    let _ = reply.send(err == 0);
+                }
+                MciOp::Pause => {
+                    let _ = mci_raw(&format!("pause {ALIAS}"));
+                }
+                MciOp::Resume { reply } => {
+                    let (err, _) = mci_raw(&format!("resume {ALIAS}"));
+                    let _ = reply.send(err == 0);
+                }
+                MciOp::Seek { ms, playing, reply } => {
+                    let (err, _) = if playing {
+                        mci_raw(&format!("play {ALIAS} from {ms}"))
+                    } else {
+                        mci_raw(&format!("seek {ALIAS} to {ms}"))
+                    };
+                    let _ = reply.send(err == 0);
+                }
+                MciOp::SetVolume(vol_mci) => {
+                    let _ = mci_raw(&format!("setaudio {ALIAS} volume to {vol_mci}"));
+                }
+                MciOp::SetSpeed(speed_mci) => {
+                    let _ = mci_raw(&format!("set {ALIAS} speed {speed_mci}"));
+                }
+                MciOp::PositionMs(reply) => {
+                    let (err, s) = mci_raw(&format!("status {ALIAS} position"));
+                    let pos = if err == 0 { s.trim().parse::<u64>().unwrap_or(0) } else { 0 };
+                    let _ = reply.send(pos);
+                }
+                MciOp::IsStopped(reply) => {
+                    let (err, s) = mci_raw(&format!("status {ALIAS} mode"));
+                    let _ = reply.send(err == 0 && s.trim().eq_ignore_ascii_case("stopped"));
+                }
+                MciOp::Close => {
+                    let _ = mci_raw(&format!("stop {ALIAS}"));
+                    let _ = mci_raw(&format!("close {ALIAS}"));
+                    let _ = mci_raw("close all");
+                }
+            }
+        }
+    });
+    tx
+}
+
 pub struct WinAudio {
-    alias: &'static str,
+    worker: Sender<MciOp>,
     loaded: bool,
     loaded_path: Option<PathBuf>,
     pub loudness: Loudness,
@@ -34,7 +142,7 @@ pub struct WinAudio {
 impl WinAudio {
     pub fn new(media_dir: &Path) -> Self {
         Self {
-            alias: "songenglish_mci",
+            worker: spawn_mci_worker(),
             loaded: false,
             loaded_path: None,
             loudness: Loudness::new(media_dir),
@@ -47,13 +155,8 @@ impl WinAudio {
         }
     }
 
-    fn mci(&self, cmd: &str) -> (u32, String) {
-        let wcmd = to_wide(cmd);
-        let mut buf = [0u16; 256];
-        let err = unsafe { mciSendStringW(wcmd.as_ptr(), buf.as_mut_ptr(), 255, 0) };
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let out = String::from_utf16_lossy(&buf[..len]);
-        (err, out)
+    fn vol_mci(&self) -> u32 {
+        (f64::from(self.volume * 10) * self.track_gain).round().min(1000.0) as u32
     }
 
     pub fn load(&mut self, path: &Path) -> bool {
@@ -63,19 +166,22 @@ impl WinAudio {
         }
         let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let abs_str = abs.to_string_lossy();
-        let clean = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str);
-        let (err, _) = self.mci(&format!("open \"{}\" type mpegvideo alias {}", clean, self.alias));
-        if err != 0 {
-            return false;
-        }
-        self.mci(&format!("set {} time format milliseconds", self.alias));
+        let clean = abs_str.strip_prefix(r"\\?\").unwrap_or(&abs_str).to_string();
         self.track_gain = self.loudness.gain(path);
         self.loudness.prepare(path, true);
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::Open {
+            path: clean,
+            vol_mci: self.vol_mci(),
+            speed_mci: (self.speed * 1000.0) as u32,
+            reply: tx,
+        });
+        let (ok, len_ms) = rx.recv().unwrap_or((false, 0));
+        if !ok {
+            return false;
+        }
         self.loaded_path = Some(path.to_owned());
-        self.apply_volume();
-        self.mci(&format!("set {} speed {}", self.alias, (self.speed * 1000.0) as u32));
-        let (_, len_s) = self.mci(&format!("status {} length", self.alias));
-        self.length_ms = len_s.trim().parse::<u64>().unwrap_or(0);
+        self.length_ms = len_ms;
         self.loaded = true;
         true
     }
@@ -87,15 +193,12 @@ impl WinAudio {
         if !self.is_playing && !self.is_paused {
             if let Some(path) = &self.loaded_path {
                 self.track_gain = self.loudness.gain(path);
-                self.apply_volume();
+                let _ = self.worker.send(MciOp::SetVolume(self.vol_mci()));
             }
         }
-        let (err, _) = if let Some(ms) = from_ms {
-            self.mci(&format!("play {} from {}", self.alias, ms))
-        } else {
-            self.mci(&format!("play {}", self.alias))
-        };
-        if err == 0 {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::Play { from_ms, reply: tx });
+        if rx.recv().unwrap_or(false) {
             self.is_playing = true;
             self.is_paused = false;
         }
@@ -105,7 +208,7 @@ impl WinAudio {
         if !self.loaded || !self.is_playing {
             return;
         }
-        self.mci(&format!("pause {}", self.alias));
+        let _ = self.worker.send(MciOp::Pause);
         self.is_playing = false;
         self.is_paused = true;
     }
@@ -118,8 +221,9 @@ impl WinAudio {
             self.play(None);
             return;
         }
-        let (err, _) = self.mci(&format!("resume {}", self.alias));
-        if err == 0 {
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::Resume { reply: tx });
+        if rx.recv().unwrap_or(false) {
             self.is_playing = true;
             self.is_paused = false;
         }
@@ -130,30 +234,26 @@ impl WinAudio {
             return false;
         }
         let clamped = if self.length_ms > 0 { ms.min(self.length_ms) } else { ms };
-        let (error, _) = if self.is_playing {
-            self.mci(&format!("play {} from {}", self.alias, clamped))
-        } else {
-            self.mci(&format!("seek {} to {}", self.alias, clamped))
-        };
-        error == 0
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::Seek {
+            ms: clamped,
+            playing: self.is_playing,
+            reply: tx,
+        });
+        rx.recv().unwrap_or(false)
     }
 
     pub fn set_volume(&mut self, vol: u32) {
         self.volume = vol.min(100);
         if self.loaded {
-            self.apply_volume();
+            let _ = self.worker.send(MciOp::SetVolume(self.vol_mci()));
         }
-    }
-
-    fn apply_volume(&self) {
-        let volume = (f64::from(self.volume * 10) * self.track_gain).round().min(1000.0) as u32;
-        self.mci(&format!("setaudio {} volume to {volume}", self.alias));
     }
 
     pub fn set_speed(&mut self, spd: f32) {
         self.speed = spd;
         if self.loaded {
-            self.mci(&format!("set {} speed {}", self.alias, (spd * 1000.0) as u32));
+            let _ = self.worker.send(MciOp::SetSpeed((spd * 1000.0) as u32));
         }
     }
 
@@ -161,26 +261,22 @@ impl WinAudio {
         if !self.loaded {
             return 0;
         }
-        let (err, s) = self.mci(&format!("status {} position", self.alias));
-        if err == 0 {
-            s.trim().parse::<u64>().unwrap_or(0)
-        } else {
-            0
-        }
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::PositionMs(tx));
+        rx.recv().unwrap_or(0)
     }
 
     pub fn is_stopped(&self) -> bool {
         if !self.loaded {
             return true;
         }
-        let (err, s) = self.mci(&format!("status {} mode", self.alias));
-        err == 0 && s.trim().eq_ignore_ascii_case("stopped")
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::IsStopped(tx));
+        rx.recv().unwrap_or(true)
     }
 
     pub fn close(&mut self) {
-        if self.loaded {
-            self.mci(&format!("close {}", self.alias));
-        }
+        let _ = self.worker.send(MciOp::Close);
         self.loaded = false;
         self.loaded_path = None;
         self.length_ms = 0;

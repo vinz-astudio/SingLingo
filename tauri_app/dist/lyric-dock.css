@@ -111,8 +111,14 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   height: 24px;
   transition: transform 0.14s linear;
 }
-.lyric { font-size: 14px; font-weight: 600; line-height: 24px; }
-.lyric.prev { color: rgba(148, 163, 184, 0.52); font-size: 12.5px; font-weight: 400; }
+.lyric { font-size: var(--dock-font-size, 14px); font-weight: 600; line-height: 24px; }
+.lyric.prev { color: rgba(148, 163, 184, 0.52); font-size: calc(var(--dock-font-size, 14px) - 1.5px); font-weight: 400; }
+.icon.font-btn {
+  width: 24px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
 .lyric.curr {
   display: inline-flex;
   align-items: center;
