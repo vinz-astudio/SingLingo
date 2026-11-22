@@ -176,6 +176,7 @@ html, body {
 }
 
 /* Arc coordinates around center (132, 132) outside r=65 arcs */
+.pos-l0 { left: 26px; top: 38px; }
 .pos-l1 { left: 16px; top: 88px; }
 .pos-l2 { left: 16px; top: 144px; }
 .pos-b1 { left: 72px; top: 208px; }

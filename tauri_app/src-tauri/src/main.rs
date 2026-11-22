@@ -336,6 +336,20 @@ impl AppState {
         self.load_song_inner(next, true);
     }
 
+    fn prev_song_inner(&mut self) {
+        if self.songs.is_empty() {
+            return;
+        }
+        let prev = match self.loop_mode.as_str() {
+            "single" => self.current_idx.unwrap_or(0),
+            _ => self
+                .current_idx
+                .map(|i| (i + self.songs.len() - 1) % self.songs.len())
+                .unwrap_or(0),
+        };
+        self.load_song_inner(prev, true);
+    }
+
     fn snapshot(&self, lyrics_visible: bool) -> PlaybackState {
         let song = self.current_song();
         let lyrics_timed = song.is_some_and(Song::has_timed_lyrics);
@@ -768,6 +782,15 @@ fn adjust_lyric_timing(
     let snap = st.snapshot(is_lyrics_visible(&app));
     let _ = app.emit("state-changed", snap.clone());
     Ok(snap)
+}
+
+#[tauri::command]
+fn prev_song(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
+    let mut st = state.lock().unwrap();
+    st.prev_song_inner();
+    let snap = st.snapshot(is_lyrics_visible(&app));
+    let _ = app.emit("state-changed", snap.clone());
+    snap
 }
 
 #[tauri::command]
@@ -2631,6 +2654,7 @@ fn main() {
             adjust_lyric_timing,
             prev_line,
             next_line,
+            prev_song,
             next_song,
             set_volume,
             set_loop_mode,

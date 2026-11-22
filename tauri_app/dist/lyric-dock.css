@@ -94,8 +94,22 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   padding: 3px 0;
 }
 
+.lyrics-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.dock-font-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .lyrics {
   position: relative;
+  flex: 1;
+  min-width: 0;
   width: 100%;
   height: calc(var(--dock-font-size, 14px) * 1.45);
   min-height: 24px;

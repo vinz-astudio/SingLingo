@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 const singoBtn = document.getElementById("dockSingo");
 const play = document.getElementById("dockPlay");
+const prevSongBtn = document.getElementById("dockPrevSong");
 const prevLineBtn = document.getElementById("dockPrevLine");
 const nextLineBtn = document.getElementById("dockNextLine");
 const nextSongBtn = document.getElementById("dockNextSong");
@@ -412,6 +413,7 @@ moreBtn.addEventListener("click", (e) => {
   invoke("open_settings_tab", { anchorX: r.left + r.width / 2 });
 });
 play.addEventListener("click", () => act("toggle_play"));
+if (prevSongBtn) prevSongBtn.addEventListener("click", () => act("prev_song"));
 prevLineBtn.addEventListener("click", () => act("prev_line"));
 nextLineBtn.addEventListener("click", () => act("next_line"));
 nextSongBtn.addEventListener("click", () => act("next_song"));
