@@ -1468,7 +1468,7 @@ scrubBar.addEventListener("input", () => {
 scrubBar.addEventListener("change", async () => {
   scrubbing = false;
   const ms = Math.round((Number(scrubBar.value) / 1000) * (state.len_ms || 1));
-  applyState(await invoke("seek_ms", { ms }));
+  applyState(await invoke("seek_ms", { ms, autoPlay: true }));
 });
 window.addEventListener("mouseup", () => { scrubbing = false; });
 window.addEventListener("blur", () => { scrubbing = false; });

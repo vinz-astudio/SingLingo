@@ -169,6 +169,8 @@ pub struct WinAudio {
     pub length_ms: u64,
     pub volume: u32,
     pub speed: f32,
+    anchor_ms: u64,
+    anchor_at: Option<std::time::Instant>,
     last_seek_at: Option<std::time::Instant>,
     last_seek_ms: u64,
 }
@@ -186,9 +188,25 @@ impl WinAudio {
             length_ms: 0,
             volume: 80,
             speed: 1.0,
+            anchor_ms: 0,
+            anchor_at: None,
             last_seek_at: None,
             last_seek_ms: 0,
         }
+    }
+
+    fn current_clock_ms(&self) -> u64 {
+        if !self.loaded {
+            return 0;
+        }
+        let pos = match self.anchor_at {
+            Some(t) if self.is_playing => {
+                let elapsed = (t.elapsed().as_secs_f64() * 1000.0 * f64::from(self.speed)).round() as u64;
+                self.anchor_ms.saturating_add(elapsed)
+            }
+            _ => self.anchor_ms,
+        };
+        if self.length_ms > 0 { pos.min(self.length_ms) } else { pos }
     }
 
     fn vol_mci(&self) -> u32 {
@@ -232,9 +250,16 @@ impl WinAudio {
                 let _ = self.worker.send(MciOp::SetVolume(self.vol_mci()));
             }
         }
+        let start_ms = from_ms.map(|ms| if self.length_ms > 0 { ms.min(self.length_ms) } else { ms });
+        if let Some(ms) = start_ms {
+            self.last_seek_at = Some(std::time::Instant::now());
+            self.last_seek_ms = ms;
+        }
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::Play { from_ms, reply: tx });
+        let _ = self.worker.send(MciOp::Play { from_ms: start_ms, reply: tx });
         if rx.recv().unwrap_or(false) {
+            self.anchor_ms = start_ms.unwrap_or_else(|| if self.is_paused { self.anchor_ms } else { 0 });
+            self.anchor_at = Some(std::time::Instant::now());
             self.is_playing = true;
             self.is_paused = false;
         }
@@ -244,6 +269,8 @@ impl WinAudio {
         if !self.loaded || !self.is_playing {
             return;
         }
+        self.anchor_ms = self.current_clock_ms();
+        self.anchor_at = None;
         let _ = self.worker.send(MciOp::Pause);
         self.is_playing = false;
         self.is_paused = true;
@@ -260,6 +287,7 @@ impl WinAudio {
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::Resume { reply: tx });
         if rx.recv().unwrap_or(false) {
+            self.anchor_at = Some(std::time::Instant::now());
             self.is_playing = true;
             self.is_paused = false;
         }
@@ -272,6 +300,8 @@ impl WinAudio {
         let clamped = if self.length_ms > 0 { ms.min(self.length_ms) } else { ms };
         self.last_seek_at = Some(std::time::Instant::now());
         self.last_seek_ms = clamped;
+        self.anchor_ms = clamped;
+        self.anchor_at = if self.is_playing { Some(std::time::Instant::now()) } else { None };
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::Seek {
             ms: clamped,
@@ -279,6 +309,19 @@ impl WinAudio {
             reply: tx,
         });
         rx.recv().unwrap_or(false)
+    }
+
+    /// Seek to `ms` and ensure playback is running immediately (used when releasing a drag/scrub).
+    pub fn seek_and_play(&mut self, ms: u64) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        if self.is_playing {
+            self.seek_ms(ms)
+        } else {
+            self.play(Some(ms));
+            self.is_playing
+        }
     }
 
     pub fn in_seek_grace(&self, ms: u64) -> bool {
@@ -294,6 +337,10 @@ impl WinAudio {
     }
 
     pub fn set_speed(&mut self, spd: f32) {
+        self.anchor_ms = self.current_clock_ms();
+        if self.is_playing {
+            self.anchor_at = Some(std::time::Instant::now());
+        }
         self.speed = spd;
         if self.loaded {
             let _ = self.worker.send(MciOp::SetSpeed((spd * 1000.0) as u32));
@@ -307,14 +354,16 @@ impl WinAudio {
         if self.in_seek_grace(300) {
             return self.last_seek_ms;
         }
-        let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::PositionMs(tx));
-        rx.recv().unwrap_or(0)
+        self.current_clock_ms()
     }
 
     pub fn is_stopped(&self) -> bool {
         if !self.loaded || self.is_paused || !self.is_playing || self.in_seek_grace(1200) {
             return !self.is_paused && !self.is_playing;
+        }
+        // Only query MCI near the end of the track to avoid periodic VBR seek false-positives and poll blocking
+        if self.length_ms > 0 && self.current_clock_ms().saturating_add(800) < self.length_ms {
+            return false;
         }
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::IsStopped(tx));
@@ -328,6 +377,8 @@ impl WinAudio {
         self.length_ms = 0;
         self.is_playing = false;
         self.is_paused = false;
+        self.anchor_ms = 0;
+        self.anchor_at = None;
     }
 }
 

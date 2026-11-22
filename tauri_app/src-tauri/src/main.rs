@@ -758,9 +758,14 @@ fn resume_from_hover(state: State<'_, Mutex<AppState>>) {
 }
 
 #[tauri::command]
-fn seek_ms(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, ms: u64) -> PlaybackState {
+fn seek_ms(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, ms: u64, auto_play: Option<bool>) -> PlaybackState {
     let mut st = state.lock().unwrap();
-    st.audio.seek_ms(ms);
+    if auto_play.unwrap_or(false) && !st.audio.is_playing {
+        st.audio.seek_and_play(ms);
+        st.record_current_play();
+    } else {
+        st.audio.seek_ms(ms);
+    }
     if let Some(song) = st.current_song().filter(|song| song.has_timed_lyrics()) {
         st.active_line_idx = line_at_position(&song.analysis.lines, ms, st.lyric_offset(song));
     }

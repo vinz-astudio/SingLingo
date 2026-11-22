@@ -567,7 +567,7 @@ window.addEventListener("mouseup", (e) => {
     restoreDockTrackDom();
     scrubbing = false;
     dragGraceUntil = Date.now() + 380;
-    act("seek_ms", { ms: Math.max(0, Math.min(currentState?.len_ms || targetMs, targetMs)) });
+    act("seek_ms", { ms: Math.max(0, Math.min(currentState?.len_ms || targetMs, targetMs)), autoPlay: true });
   }
   barDragStartX = null;
   barDragging = false;
