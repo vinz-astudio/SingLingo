@@ -299,8 +299,8 @@ impl WinAudio {
     }
 
     pub fn is_stopped(&self) -> bool {
-        if !self.loaded {
-            return true;
+        if !self.loaded || self.is_paused || !self.is_playing {
+            return !self.is_paused && !self.is_playing;
         }
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::IsStopped(tx));

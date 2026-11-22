@@ -448,8 +448,7 @@ html, body {
   margin: 6px;
   padding: 8px 14px 10px;
   border-radius: 22px;
-  background: rgba(11, 15, 29, 0.84);
-  backdrop-filter: blur(24px) saturate(160%);
+  background: rgba(11, 15, 29, 0.94);
   border: 1px solid rgba(139, 92, 246, 0.28);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
   display: flex;

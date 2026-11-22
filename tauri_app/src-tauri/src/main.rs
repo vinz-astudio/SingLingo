@@ -651,7 +651,8 @@ fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        let cooldown_ms = if ai_mode == "advanced" { 450 } else { 120 };
+        std::thread::sleep(std::time::Duration::from_millis(cooldown_ms));
     }
     if updated_any {
         write_ai_cache(
@@ -2606,6 +2607,12 @@ async fn get_env_status(app: tauri::AppHandle) -> serde_json::Value {
     .unwrap_or_else(|_| serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
 }
 
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
 #[tauri::command]
 async fn check_app_update() -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(|| {
@@ -2622,7 +2629,14 @@ async fn check_app_update() -> serde_json::Value {
                         .as_str()
                         .unwrap_or("https://vinz-astudio.github.io/SingLingo/")
                         .to_string();
-                    return serde_json::json!({ "ok": true, "current": current, "latest": tag, "url": url });
+                    let has_update = parse_semver_tuple(&tag) > parse_semver_tuple(current);
+                    return serde_json::json!({
+                        "ok": true,
+                        "current": current,
+                        "latest": tag,
+                        "has_update": has_update,
+                        "url": url
+                    });
                 }
             }
             Err(_) => {}
@@ -2630,11 +2644,34 @@ async fn check_app_update() -> serde_json::Value {
         serde_json::json!({
             "ok": false,
             "current": current,
+            "has_update": false,
             "url": "https://vinz-astudio.github.io/SingLingo/"
         })
     })
     .await
-    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "current": env!("CARGO_PKG_VERSION") }))
+    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "current": env!("CARGO_PKG_VERSION"), "has_update": false }))
+}
+
+#[tauri::command]
+async fn download_and_run_update(app: tauri::AppHandle) -> Result<String, String> {
+    let dest = std::env::temp_dir().join("SingLingo-Setup.exe");
+    let dest_clone = dest.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let resp = ureq::get("https://github.com/vinz-astudio/SingLingo/releases/latest/download/SingLingo-Setup.exe")
+            .set("User-Agent", "SingLingo-Updater")
+            .timeout(std::time::Duration::from_secs(120))
+            .call()
+            .map_err(|e| format!("下载更新失败：{e}"))?;
+        let mut reader = resp.into_reader();
+        let mut file = std::fs::File::create(&dest_clone).map_err(|e| e.to_string())?;
+        std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Command::new(&dest).spawn().map_err(|e| format!("启动安装器失败：{e}"))?;
+    app.exit(0);
+    Ok("正在启动新版安装器…".to_string())
 }
 
 fn parse_lrc_lines(lrc_text: &str) -> Vec<(f64, String)> {
@@ -3100,6 +3137,26 @@ fn main() {
                 finish_splash_inner(&app_ready);
             });
             spawn_resume_incomplete_translations(app.handle().clone());
+            let app_upd = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                let current = env!("CARGO_PKG_VERSION");
+                if let Ok(resp) = ureq::get("https://api.github.com/repos/vinz-astudio/SingLingo/releases/latest")
+                    .set("User-Agent", "SingLingo-Updater")
+                    .timeout(std::time::Duration::from_secs(6))
+                    .call()
+                {
+                    if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                        let tag = json["tag_name"].as_str().unwrap_or("v1.0.0");
+                        if parse_semver_tuple(tag) > parse_semver_tuple(current) {
+                            let _ = app_upd.emit("app-update-available", serde_json::json!({
+                                "current": current,
+                                "latest": tag,
+                            }));
+                        }
+                    }
+                }
+            });
 
             Ok(())
         })
@@ -3146,6 +3203,7 @@ fn main() {
             test_api_connection,
             get_env_status,
             check_app_update,
+            download_and_run_update,
             import_local_song_bytes,
             get_vocab_list,
             toggle_vocab_mastered,

@@ -234,8 +234,17 @@ listen("songs-updated", async () => {
   renderState(await invoke("get_state"));
 });
 
+let orbPolling = false;
+let orbIdleTick = 0;
 setInterval(async () => {
-  renderState(await invoke("get_state"));
-}, 150);
+  if (document.hidden || orbPolling) return;
+  if (!state?.is_playing && (++orbIdleTick % 4 !== 0)) return;
+  orbPolling = true;
+  try {
+    renderState(await invoke("get_state"));
+  } finally {
+    orbPolling = false;
+  }
+}, 220);
 
 init();

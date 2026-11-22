@@ -343,8 +343,10 @@ function updateButtons() {
   expand.disabled = false;
 }
 
+let dockIdleTick = 0;
 async function refresh() {
-  if (reading) return;
+  if (document.hidden || reading) return;
+  if (currentState && !currentState.is_playing && (++dockIdleTick % 4 !== 0)) return;
   reading = true;
   const requestRevision = revision;
   try {

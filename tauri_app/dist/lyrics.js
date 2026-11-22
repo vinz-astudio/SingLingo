@@ -1497,15 +1497,17 @@ async function init() {
   lastRenderedSongIdx = -1;
   applyState(await invoke("get_state"));
   let statePolling = false;
+  let idlePollTick = 0;
   setInterval(async () => {
-    if (statePolling) return;
+    if (document.hidden || statePolling) return;
+    if (!state?.is_playing && (++idlePollTick % 5 !== 0)) return;
     statePolling = true;
     try {
       applyState(await invoke("get_state"));
     } finally {
       statePolling = false;
     }
-  }, 140);
+  }, 180);
   await settingsReady;
   if (songs.length === 0 && !studyLevel.value) {
     setTab("chat");
