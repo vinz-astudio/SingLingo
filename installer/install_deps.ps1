@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$InstDir,
-  [Parameter(Mandatory=$true)][ValidateSet("lang","ai4b")][string]$Mode
+  [Parameter(Mandatory=$true)][ValidateSet("lang","ai4b","writemode")][string]$Mode,
+  [string]$AiMode = "off"
 )
 $ErrorActionPreference = "Continue"
 
@@ -23,6 +24,18 @@ function Resolve-Python {
   Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile $gp
   & $localPy $gp
   return $localPy
+}
+
+if ($Mode -eq "writemode") {
+  $settingsPath = Join-Path $InstDir "media\settings.json"
+  $obj = @{}
+  if (Test-Path $settingsPath) {
+    try { $obj = Get-Content $settingsPath -Raw | ConvertFrom-Json -AsHashtable } catch { $obj = @{} }
+  }
+  $obj["ai_mode"] = $AiMode
+  $json = $obj | ConvertTo-Json -Depth 6
+  [System.IO.File]::WriteAllText($settingsPath, $json, [System.Text.UTF8Encoding]::new($false))
+  exit 0
 }
 
 $pyExe = Resolve-Python
