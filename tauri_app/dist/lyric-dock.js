@@ -104,32 +104,65 @@ function ensureSongLinesCached(songIdx) {
     .catch(() => {});
 }
 
-function renderDragPreview(targetMs) {
+let dragStartTx = 0;
+function startFreeDragStrip() {
   if (!cachedSongLines.length) return;
-  let idx = 0;
-  for (let i = 0; i < cachedSongLines.length; i++) {
-    if ((cachedSongLines[i].time || 0) * 1000 <= targetMs) idx = i;
-    else break;
-  }
-  const prevTxt = idx > 0 ? cachedSongLines[idx - 1].raw_text || "" : "";
-  const currLine = cachedSongLines[idx];
-  const nextTxt = idx + 1 < cachedSongLines.length ? cachedSongLines[idx + 1].raw_text || "" : "";
-  const previewKey = `drag|${idx}`;
-  if (renderedLineKey !== previewKey) {
-    renderedLineKey = previewKey;
-    lyricPrev.textContent = prevTxt;
-    lyricCurr.textContent = currLine?.raw_text || "";
-    lyricNext.textContent = nextTxt;
-  }
-  const start = (currLine?.time || 0) * 1000;
-  const nextT = idx + 1 < cachedSongLines.length ? (cachedSongLines[idx + 1].time || 0) * 1000 : start + 4000;
-  const end = Math.max(start + 800, nextT);
-  const frac = Math.max(0, Math.min(1, (targetMs - start) / (end - start)));
+  const activeIdx = currentState?.line_idx || 0;
+  lyricTrack.innerHTML = "";
+  let activeEl = null;
+  cachedSongLines.forEach((line, i) => {
+    const sp = document.createElement("span");
+    sp.className = `lyric drag-item${i === activeIdx ? " curr" : " prev"}`;
+    sp.dataset.lineIdx = String(i);
+    sp.dataset.timeMs = String(Math.round((line.time || 0) * 1000));
+    sp.textContent = line.raw_text || "";
+    lyricTrack.appendChild(sp);
+    if (i === activeIdx) activeEl = sp;
+  });
   const vpW = viewport.clientWidth || 360;
-  const currCenter = lyricCurr.offsetLeft + lyricCurr.offsetWidth / 2;
-  const baseShift = vpW / 2 - currCenter;
-  const progressDrift = (0.5 - frac) * Math.min(84, vpW * 0.16);
-  lyricTrack.style.transform = `translate3d(${(baseShift + progressDrift).toFixed(1)}px, 0, 0)`;
+  if (activeEl) {
+    dragStartTx = vpW / 2 - (activeEl.offsetLeft + activeEl.offsetWidth / 2);
+  } else {
+    dragStartTx = vpW / 2;
+  }
+  lyricTrack.style.transform = `translate3d(${dragStartTx.toFixed(1)}px, 0, 0)`;
+}
+
+function updateFreeDrag(dx) {
+  const tx = dragStartTx + dx;
+  lyricTrack.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
+  const vpRect = viewport.getBoundingClientRect();
+  const vpMid = vpRect.left + vpRect.width / 2;
+  let bestEl = null;
+  let bestDist = Infinity;
+  lyricTrack.querySelectorAll(".drag-item").forEach((el) => {
+    const r = el.getBoundingClientRect();
+    const mid = r.left + r.width / 2;
+    const d = Math.abs(mid - vpMid);
+    if (d < bestDist) {
+      bestDist = d;
+      bestEl = el;
+    }
+    el.classList.remove("curr");
+    el.classList.add("prev");
+  });
+  if (bestEl) {
+    bestEl.classList.remove("prev");
+    bestEl.classList.add("curr");
+    const ms = Number(bestEl.dataset.timeMs || 0);
+    dockCurTime.textContent = fmtSec(ms);
+    if (currentState?.len_ms) {
+      dockScrub.value = Math.round((ms / currentState.len_ms) * 1000);
+    }
+    return ms;
+  }
+  return barDragStartMs;
+}
+
+function restoreDockTrackDom() {
+  lyricTrack.innerHTML = "";
+  lyricTrack.append(lyricPrev, lyricCurr, lyricNext);
+  renderedLineKey = "";
 }
 
 function scheduleDockTipHide() {
@@ -506,6 +539,7 @@ viewport.addEventListener("mousedown", (e) => {
   barDragStartMs = currentState?.pos_ms || 0;
   barDragging = false;
 });
+let lastDragTargetMs = 0;
 window.addEventListener("mousemove", (e) => {
   if (barDragStartX === null) return;
   const dx = e.clientX - barDragStartX;
@@ -517,33 +551,30 @@ window.addEventListener("mousemove", (e) => {
     document.body.classList.add("bar-dragging");
     viewport.classList.add("dragging");
     window.getSelection()?.removeAllRanges();
+    startFreeDragStrip();
   }
-  if (barDragging && currentState?.len_ms) {
-    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 18000;
-    const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
-    dockCurTime.textContent = fmtSec(targetMs);
-    dockScrub.value = Math.round((targetMs / currentState.len_ms) * 1000);
-    renderDragPreview(targetMs);
+  if (barDragging) {
+    lastDragTargetMs = updateFreeDrag(dx);
   }
 });
 window.addEventListener("mouseup", (e) => {
   if (barDragStartX === null) return;
   document.body.classList.remove("bar-dragging");
   viewport.classList.remove("dragging");
-  if (barDragging && currentState?.len_ms) {
+  if (barDragging) {
     const dx = e.clientX - barDragStartX;
-    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 18000;
-    const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
+    const targetMs = updateFreeDrag(dx);
+    restoreDockTrackDom();
     scrubbing = false;
     dragGraceUntil = Date.now() + 380;
-    renderedLineKey = "";
-    act("seek_ms", { ms: targetMs });
+    act("seek_ms", { ms: Math.max(0, Math.min(currentState?.len_ms || targetMs, targetMs)) });
   }
   barDragStartX = null;
   barDragging = false;
   scrubbing = false;
 });
 window.addEventListener("blur", () => {
+  if (barDragging) restoreDockTrackDom();
   document.body.classList.remove("bar-dragging");
   viewport.classList.remove("dragging");
   scrubbing = false;
