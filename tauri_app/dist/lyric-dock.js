@@ -23,6 +23,7 @@ const lyricPrev = document.getElementById("lyricPrev");
 const lyricCurr = document.getElementById("lyricCurr");
 const lyricNext = document.getElementById("lyricNext");
 const dockScrub = document.getElementById("dockScrub");
+const dockSongTitle = document.getElementById("dockSongTitle");
 const dockCurTime = document.getElementById("dockCurTime");
 const dockTotTime = document.getElementById("dockTotTime");
 const notice = document.getElementById("dockNotice");
@@ -432,6 +433,13 @@ async function refresh() {
       speedBtn.classList.toggle("active", Math.abs(sp - 1.0) > 0.02);
     }
     if (!volSlider.matches(":active")) volSlider.value = state.volume ?? 45;
+    if (dockSongTitle) {
+      const titleText = state.song_title || "SingLingo";
+      if (dockSongTitle.textContent !== titleText) {
+        dockSongTitle.textContent = titleText;
+        dockSongTitle.title = titleText;
+      }
+    }
     dockCurTime.textContent = fmtSec(state.pos_ms);
     dockTotTime.textContent = fmtSec(state.len_ms);
     if (!scrubbing && state.len_ms > 0) {

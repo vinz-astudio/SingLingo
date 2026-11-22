@@ -290,6 +290,7 @@ impl AppState {
         if !self.audio.is_playing {
             return None;
         }
+        self.audio.sync_clock_from_mci();
         let pos_ms = self.audio.position_ms();
         let near_end = self.audio.length_ms == 0 || pos_ms + 1500 >= self.audio.length_ms;
         let stopped = near_end && self.audio.is_stopped();

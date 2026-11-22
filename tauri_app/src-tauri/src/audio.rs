@@ -171,6 +171,7 @@ pub struct WinAudio {
     pub speed: f32,
     anchor_ms: u64,
     anchor_at: Option<std::time::Instant>,
+    last_mci_sync: Option<std::time::Instant>,
     last_seek_at: Option<std::time::Instant>,
     last_seek_ms: u64,
 }
@@ -190,6 +191,7 @@ impl WinAudio {
             speed: 1.0,
             anchor_ms: 0,
             anchor_at: None,
+            last_mci_sync: None,
             last_seek_at: None,
             last_seek_ms: 0,
         }
@@ -355,6 +357,26 @@ impl WinAudio {
             return self.last_seek_ms;
         }
         self.current_clock_ms()
+    }
+
+    /// Re-anchor the in-memory clock against real MCI output every ~2.5s so lyrics never drift.
+    pub fn sync_clock_from_mci(&mut self) {
+        if !self.loaded || !self.is_playing || self.in_seek_grace(1200) {
+            return;
+        }
+        if self.last_mci_sync.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500)) {
+            return;
+        }
+        self.last_mci_sync = Some(std::time::Instant::now());
+        let (tx, rx) = mpsc::channel();
+        let _ = self.worker.send(MciOp::PositionMs(tx));
+        if let Ok(mci_pos) = rx.recv() {
+            let clock_pos = self.current_clock_ms();
+            if mci_pos.abs_diff(clock_pos) > 100 {
+                self.anchor_ms = if self.length_ms > 0 { mci_pos.min(self.length_ms) } else { mci_pos };
+                self.anchor_at = Some(std::time::Instant::now());
+            }
+        }
     }
 
     pub fn is_stopped(&self) -> bool {

@@ -189,12 +189,22 @@ body.bar-dragging, body.bar-dragging * {
   border: 1px solid rgba(165, 180, 252, 0.45);
   color: #ddd6fe;
 }
-.lyric.next { color: rgba(196, 181, 253, 0.65); font-size: 12.5px; font-weight: 500; }
-
 .scrub-row {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+.dock-song-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #c7d2fe;
+  max-width: 150px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  padding-right: 6px;
+  border-right: 1px solid rgba(148, 163, 184, 0.25);
 }
 .time-txt { font-size: 10px; color: #94a3b8; font-variant-numeric: tabular-nums; }
 .dock-scrub {
