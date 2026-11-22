@@ -372,7 +372,7 @@ async function refresh() {
       dockScrub.value = Math.round((state.pos_ms / state.len_ms) * 1000);
     }
     ensureSongLinesCached(state.song_idx);
-    if (!barDragging) renderSlidingLyrics(state);
+    if (!barDragging && Date.now() > dragGraceUntil) renderSlidingLyrics(state);
   } catch {
     // Keep last displayed state
   } finally {
@@ -499,6 +499,7 @@ viewport.addEventListener("wheel", (e) => {
 let barDragStartX = null;
 let barDragStartMs = 0;
 let barDragging = false;
+let dragGraceUntil = 0;
 viewport.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || e.target.closest("button")) return;
   barDragStartX = e.clientX;
@@ -518,7 +519,7 @@ window.addEventListener("mousemove", (e) => {
     window.getSelection()?.removeAllRanges();
   }
   if (barDragging && currentState?.len_ms) {
-    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
+    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 18000;
     const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
     dockCurTime.textContent = fmtSec(targetMs);
     dockScrub.value = Math.round((targetMs / currentState.len_ms) * 1000);
@@ -531,9 +532,10 @@ window.addEventListener("mouseup", (e) => {
   viewport.classList.remove("dragging");
   if (barDragging && currentState?.len_ms) {
     const dx = e.clientX - barDragStartX;
-    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 45000;
+    const shiftMs = (dx / Math.max(200, viewport.clientWidth)) * 18000;
     const targetMs = Math.max(0, Math.min(currentState.len_ms, Math.round(barDragStartMs - shiftMs)));
     scrubbing = false;
+    dragGraceUntil = Date.now() + 380;
     renderedLineKey = "";
     act("seek_ms", { ms: targetMs });
   }

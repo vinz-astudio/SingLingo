@@ -169,6 +169,8 @@ pub struct WinAudio {
     pub length_ms: u64,
     pub volume: u32,
     pub speed: f32,
+    last_seek_at: Option<std::time::Instant>,
+    last_seek_ms: u64,
 }
 
 impl WinAudio {
@@ -184,6 +186,8 @@ impl WinAudio {
             length_ms: 0,
             volume: 80,
             speed: 1.0,
+            last_seek_at: None,
+            last_seek_ms: 0,
         }
     }
 
@@ -266,6 +270,8 @@ impl WinAudio {
             return false;
         }
         let clamped = if self.length_ms > 0 { ms.min(self.length_ms) } else { ms };
+        self.last_seek_at = Some(std::time::Instant::now());
+        self.last_seek_ms = clamped;
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::Seek {
             ms: clamped,
@@ -273,6 +279,11 @@ impl WinAudio {
             reply: tx,
         });
         rx.recv().unwrap_or(false)
+    }
+
+    pub fn in_seek_grace(&self, ms: u64) -> bool {
+        self.last_seek_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(ms))
     }
 
     pub fn set_volume(&mut self, vol: u32) {
@@ -293,13 +304,16 @@ impl WinAudio {
         if !self.loaded {
             return 0;
         }
+        if self.in_seek_grace(300) {
+            return self.last_seek_ms;
+        }
         let (tx, rx) = mpsc::channel();
         let _ = self.worker.send(MciOp::PositionMs(tx));
         rx.recv().unwrap_or(0)
     }
 
     pub fn is_stopped(&self) -> bool {
-        if !self.loaded || self.is_paused || !self.is_playing {
+        if !self.loaded || self.is_paused || !self.is_playing || self.in_seek_grace(1200) {
             return !self.is_paused && !self.is_playing;
         }
         let (tx, rx) = mpsc::channel();

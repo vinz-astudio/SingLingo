@@ -291,23 +291,26 @@ impl AppState {
             return None;
         }
         let pos_ms = self.audio.position_ms();
-        let stopped = self.audio.is_stopped();
-        if let Some(song) = self.current_song().filter(|song| song.has_timed_lyrics()) {
-            let lines = &song.analysis.lines;
-            let offset_ms = self.lyric_offset(song);
-            let next_line_idx = line_at_position(lines, pos_ms, offset_ms);
-            if self.is_loop_sentence {
-                if let Some(line) = lines.get(self.active_line_idx) {
-                    let start = lyric_time_ms(line.time, offset_ms);
-                    let end = lines[self.active_line_idx + 1..].iter()
-                        .map(|next| lyric_time_ms(next.time, offset_ms)).find(|next| *next > start)
-                        .unwrap_or(self.audio.length_ms).min(self.audio.length_ms);
-                    if start < end && (stopped || pos_ms >= end) && self.audio.seek_ms(start) {
-                        return None;
+        let near_end = self.audio.length_ms == 0 || pos_ms + 1500 >= self.audio.length_ms;
+        let stopped = near_end && self.audio.is_stopped();
+        if !self.audio.in_seek_grace(320) {
+            if let Some(song) = self.current_song().filter(|song| song.has_timed_lyrics()) {
+                let lines = &song.analysis.lines;
+                let offset_ms = self.lyric_offset(song);
+                let next_line_idx = line_at_position(lines, pos_ms, offset_ms);
+                if self.is_loop_sentence {
+                    if let Some(line) = lines.get(self.active_line_idx) {
+                        let start = lyric_time_ms(line.time, offset_ms);
+                        let end = lines[self.active_line_idx + 1..].iter()
+                            .map(|next| lyric_time_ms(next.time, offset_ms)).find(|next| *next > start)
+                            .unwrap_or(self.audio.length_ms).min(self.audio.length_ms);
+                        if start < end && (stopped || pos_ms >= end) && self.audio.seek_ms(start) {
+                            return None;
+                        }
                     }
                 }
+                self.active_line_idx = next_line_idx;
             }
-            self.active_line_idx = next_line_idx;
         }
 
         if stopped {
