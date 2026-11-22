@@ -2041,6 +2041,33 @@ async fn import_song_candidate(app: tauri::AppHandle, query: String) -> BotReply
     }).await.unwrap_or_else(|_| BotReply::text("入库未完成，请重试。"))
 }
 
+fn build_user_profile_summary(settings: &AppSettings, log: &StudyLog, song_count: usize) -> String {
+    let mut parts = Vec::new();
+    let level = if settings.study_level.trim().is_empty() { "未设置" } else { settings.study_level.trim() };
+    parts.push(format!("英语水平：{}", level));
+    if !settings.study_style.trim().is_empty() {
+        parts.push(format!("偏好风格：{}", settings.study_style.trim()));
+    }
+    if !settings.study_ielts.trim().is_empty() {
+        parts.push(format!("雅思/考试目标：{}", settings.study_ielts.trim()));
+    }
+    if !settings.user_profile.trim().is_empty() {
+        parts.push(format!("补充背景：{}", settings.user_profile.trim()));
+    }
+    let top_words: Vec<String> = log.top_words(5).into_iter().map(|w| w.word).collect();
+    if top_words.is_empty() {
+        parts.push(format!("学习统计：曲库 {} 首，已听 {} 首", song_count, log.songs.len()));
+    } else {
+        parts.push(format!(
+            "学习统计：曲库 {} 首，已听 {} 首，常查生词：{}",
+            song_count,
+            log.songs.len(),
+            top_words.join("、")
+        ));
+    }
+    parts.join("；")
+}
+
 fn normalize_user_intent(raw: &str) -> String {
     let mut s = raw.trim().trim_end_matches(['。', '！', '？', '?', '!', '~', '～']).trim().to_string();
     for prefix in ["请问", "请", "帮我", "麻烦你", "麻烦", "能不能", "可以", "给我", "把"] {
@@ -2152,6 +2179,18 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
         return Some(BotReply::with_actions(
             format!("🔊 已恢复音量至 {}%。", vol),
             vec![("静音", "静音"), ("讲解当前句", "__explain_line__")],
+        ));
+    }
+
+    if low.contains("profile") || norm.contains("学习档案") || norm.contains("我的水平") || norm.contains("英语水平") || norm.contains("了解我") {
+        let summary = build_user_profile_summary(&st.settings, &st.log, st.songs.len());
+        return Some(BotReply::with_actions(
+            format!("我已经读取到你设置好的学习档案：\n{}", summary),
+            vec![
+                ("推荐适合我水平的歌", "推荐"),
+                ("讲解当前句", "__explain_line__"),
+                ("去设置修改学习档案", "__open_settings__"),
+            ],
         ));
     }
 
@@ -2661,7 +2700,7 @@ fn bot_command_sync(
     let candidates = recent_track_candidates(history);
     let ai_mode = st.settings.ai_mode.clone();
     let level = st.settings.study_level.clone();
-    let profile = st.settings.user_profile.clone();
+    let profile = build_user_profile_summary(&st.settings, &st.log, st.songs.len());
     if trimmed == "讲这句" {
         if let Some(reference) = &lyric_hint {
             return BotReply::text(reference.clone());
