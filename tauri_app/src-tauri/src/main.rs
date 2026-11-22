@@ -511,76 +511,80 @@ fn ai_mode_label(ai_mode: &str) -> &'static str {
     }
 }
 
-fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let (base_dir, song_id, lines, ai_mode) = {
+fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
+    let (base_dir, song_id, lines, ai_mode) = {
+        let state = app.state::<Mutex<AppState>>();
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(song) = st.songs.get(song_idx) else {
+            return;
+        };
+        (
+            st.base_dir.clone(),
+            song.id.clone(),
+            song.analysis.lines.clone(),
+            st.settings.ai_mode.clone(),
+        )
+    };
+    if ai_mode == "off" || lines.is_empty() {
+        return;
+    }
+    let mut updated_any = false;
+    for idx in 0..lines.len() {
+        {
             let state = app.state::<Mutex<AppState>>();
             let st = state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(song) = st.songs.get(song_idx) else {
+            let still_exists = st.songs.iter().any(|s| s.id == song_id);
+            if !still_exists || st.settings.ai_mode == "off" {
                 return;
-            };
-            (
-                st.base_dir.clone(),
-                song.id.clone(),
-                song.analysis.lines.clone(),
-                st.settings.ai_mode.clone(),
-            )
+            }
+        }
+        let curr = lines[idx].raw_text.trim();
+        if curr.is_empty() {
+            continue;
+        }
+        let cache_key = format!("sent|{}|{}", song_id, idx);
+        if read_ai_cache(&base_dir, &cache_key).is_some() {
+            continue;
+        }
+        let prev = idx.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.raw_text.as_str()).unwrap_or("");
+        let next = lines.get(idx + 1).map(|l| l.raw_text.as_str()).unwrap_or("");
+        let req = serde_json::json!({
+            "cmd": "sentence",
+            "prev": prev,
+            "curr": curr,
+            "next": next,
+        });
+        let reply_opt = {
+            let ai = app.state::<Mutex<AiWorkerState>>();
+            let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+            aist.call_json(&req)
+                .and_then(|r| r.get("reply").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
         };
-        if ai_mode == "off" || lines.is_empty() {
-            return;
-        }
-        let mut updated_any = false;
-        for idx in 0..lines.len() {
-            {
-                let state = app.state::<Mutex<AppState>>();
-                let st = state.lock().unwrap_or_else(|e| e.into_inner());
-                let still_exists = st.songs.iter().any(|s| s.id == song_id);
-                if !still_exists || st.settings.ai_mode == "off" {
-                    return;
+        if let Some(reply) = reply_opt {
+            if !reply.is_empty() {
+                write_ai_cache(&base_dir, cache_key, reply);
+                updated_any = true;
+                if idx % 2 == 0 {
+                    let _ = app.emit("library-updated", ());
                 }
             }
-            let curr = lines[idx].raw_text.trim();
-            if curr.is_empty() {
-                continue;
-            }
-            let cache_key = format!("sent|{}|{}", song_id, idx);
-            if read_ai_cache(&base_dir, &cache_key).is_some() {
-                continue;
-            }
-            let prev = idx.checked_sub(1).and_then(|i| lines.get(i)).map(|l| l.raw_text.as_str()).unwrap_or("");
-            let next = lines.get(idx + 1).map(|l| l.raw_text.as_str()).unwrap_or("");
-            let req = serde_json::json!({
-                "cmd": "sentence",
-                "prev": prev,
-                "curr": curr,
-                "next": next,
-            });
-            let reply_opt = {
-                let ai = app.state::<Mutex<AiWorkerState>>();
-                let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
-                aist.call_json(&req)
-                    .and_then(|r| r.get("reply").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
-            };
-            if let Some(reply) = reply_opt {
-                if !reply.is_empty() {
-                    write_ai_cache(&base_dir, cache_key, reply);
-                    updated_any = true;
-                    if idx % 4 == 0 {
-                        let _ = app.emit("library-updated", ());
-                    }
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(120));
         }
-        if updated_any {
-            write_ai_cache(
-                &base_dir,
-                format!("meta|{}|tag", song_id),
-                ai_mode_label(&ai_mode).to_string(),
-            );
-            let _ = app.emit("library-updated", ());
-        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    if updated_any {
+        write_ai_cache(
+            &base_dir,
+            format!("meta|{}|tag", song_id),
+            ai_mode_label(&ai_mode).to_string(),
+        );
+        let _ = app.emit("library-updated", ());
+    }
+}
+
+fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        precache_song_sync(&app, song_idx);
     });
 }
 
@@ -1266,7 +1270,41 @@ fn retranslate_song(
         let _ = app.emit("library-updated", ());
     }
     spawn_song_precache(app, song_idx);
-    format!("已开始在后台用「{}」翻译《{}》，完成后会自动保存复用。", ai_mode_label(&ai_mode), title)
+    format!("已开始用「{}」一直翻译《{}》到底，完成后会自动保存复用。", ai_mode_label(&ai_mode), title)
+}
+
+#[tauri::command]
+fn retranslate_all_songs(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    force: bool,
+) -> String {
+    let (base_dir, song_ids, ai_mode) = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<String> = st.songs.iter().map(|s| s.id.clone()).collect();
+        (st.base_dir.clone(), ids, st.settings.ai_mode.clone())
+    };
+    if ai_mode == "off" {
+        return "请先在「⚙ 设置」开启「本地 4B」或「API 歌词讲解」，再一键更新全部翻译。".to_string();
+    }
+    if song_ids.is_empty() {
+        return "曲库暂无歌曲。".to_string();
+    }
+    if force {
+        for id in &song_ids {
+            clear_song_ai_cache(&base_dir, id);
+        }
+        let _ = app.emit("library-updated", ());
+    }
+    let count = song_ids.len();
+    let app_bg = app.clone();
+    std::thread::spawn(move || {
+        for idx in 0..count {
+            precache_song_sync(&app_bg, idx);
+        }
+        let _ = app_bg.emit("library-updated", ());
+    });
+    format!("已开始用「{}」按顺序翻译全部 {} 首歌到底，完成后会自动保存复用。", ai_mode_label(&ai_mode), count)
 }
 
 #[tauri::command]
@@ -2423,6 +2461,7 @@ fn main() {
             get_songs,
             get_library_overview,
             retranslate_song,
+            retranslate_all_songs,
             delete_song,
             get_state,
             get_lyric_dock_state,

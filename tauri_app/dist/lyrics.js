@@ -40,6 +40,7 @@ const chatView = document.getElementById("chatView");
 const libraryView = document.getElementById("libraryView");
 const libraryList = document.getElementById("libraryList");
 const libHint = document.getElementById("libHint");
+const btnRetranslateAll = document.getElementById("btnRetranslateAll");
 const settingsView = document.getElementById("settingsView");
 const chatMsgs = document.getElementById("chatMsgs");
 const chatInput = document.getElementById("chatInput");
@@ -166,11 +167,10 @@ async function loadLibraryOverview() {
     const retransBtn = document.createElement("button");
     retransBtn.type = "button";
     retransBtn.className = "lib-btn primary";
-    retransBtn.textContent = item.translated_count >= item.line_count && item.line_count > 0 ? "🔄 重译" : "✨ 补译";
-    retransBtn.title = "使用当前设置的 AI 模型重新翻译整句并保存复用";
+    retransBtn.textContent = "🔄 更新翻译";
+    retransBtn.title = "使用当前设置的 AI 模型从头到尾更新整首翻译并保存复用";
     retransBtn.addEventListener("click", async () => {
-      const force = item.translated_count >= item.line_count && item.line_count > 0;
-      const msg = await invoke("retranslate_song", { songIdx: item.idx, force }).catch(() => "触发失败");
+      const msg = await invoke("retranslate_song", { songIdx: item.idx, force: true }).catch(() => "触发失败");
       if (libHint) libHint.textContent = msg;
       loadLibraryOverview();
     });
@@ -188,6 +188,14 @@ async function loadLibraryOverview() {
     actions.append(playBtn, retransBtn, delBtn);
     row.append(info, actions);
     libraryList.appendChild(row);
+  });
+}
+
+if (btnRetranslateAll) {
+  btnRetranslateAll.addEventListener("click", async () => {
+    const msg = await invoke("retranslate_all_songs", { force: true }).catch(() => "触发失败");
+    if (libHint) libHint.textContent = msg;
+    loadLibraryOverview();
   });
 }
 

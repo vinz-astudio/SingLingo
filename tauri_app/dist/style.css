@@ -944,7 +944,13 @@ html, body {
 .lib-head {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+.lib-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .lib-title { font-size: 13px; font-weight: 700; color: #e2e8f0; }
 .lib-hint { font-size: 11px; color: #94a3b8; line-height: 1.35; }

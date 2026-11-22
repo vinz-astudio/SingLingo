@@ -35,8 +35,11 @@
     <!-- Library Management View -->
     <div id="libraryView" class="card-view library-view" style="display:none;">
       <div class="lib-head">
-        <span class="lib-title">📚 曲库与整句预译管理</span>
-        <span id="libHint" class="lib-hint">下载后默认后台预译并保存复用；可按当前 AI 模型重新翻译。</span>
+        <div class="lib-head-row">
+          <span class="lib-title">📚 曲库与整句预译管理</span>
+          <button id="btnRetranslateAll" type="button" class="lib-btn primary">✨ 一键更新全部翻译</button>
+        </div>
+        <span id="libHint" class="lib-hint">下载后默认后台预译并保存复用；可按当前 AI 模型一键更新全部翻译。</span>
       </div>
       <div id="libraryList" class="lib-list"></div>
     </div>
