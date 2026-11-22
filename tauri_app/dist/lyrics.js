@@ -416,10 +416,15 @@ const dockFontSlider = document.getElementById("dockFontSlider");
 const dockFontVal = document.getElementById("dockFontVal");
 const cardFontSlider = document.getElementById("cardFontSlider");
 const cardFontVal = document.getElementById("cardFontVal");
+const tipFontSlider = document.getElementById("tipFontSlider");
+const tipFontVal = document.getElementById("tipFontVal");
+const btnTipFontDec = document.getElementById("btnTipFontDec");
+const btnTipFontInc = document.getElementById("btnTipFontInc");
 
 let currentDockFontSize = 14;
 let currentCardFontSize = 14;
-function applyFontSizesToUi(dockSz, cardSz) {
+let currentTipFontSize = 13;
+function applyFontSizesToUi(dockSz, cardSz, tipSz) {
   if (dockSz != null) {
     currentDockFontSize = Math.max(11, Math.min(22, Number(dockSz) || 14));
     if (dockFontSlider) dockFontSlider.value = String(currentDockFontSize);
@@ -430,6 +435,12 @@ function applyFontSizesToUi(dockSz, cardSz) {
     document.documentElement.style.setProperty("--card-font-size", `${currentCardFontSize}px`);
     if (cardFontSlider) cardFontSlider.value = String(currentCardFontSize);
     if (cardFontVal) cardFontVal.textContent = `${currentCardFontSize} px`;
+  }
+  if (tipSz != null) {
+    currentTipFontSize = Math.max(11, Math.min(22, Number(tipSz) || 13));
+    document.documentElement.style.setProperty("--tip-font-size", `${currentTipFontSize}px`);
+    if (tipFontSlider) tipFontSlider.value = String(currentTipFontSize);
+    if (tipFontVal) tipFontVal.textContent = `${currentTipFontSize} px`;
   }
 }
 const quizBox = document.getElementById("quizBox");
@@ -487,7 +498,7 @@ async function loadSettingsIntoUi() {
   studyStyle.value = s.study_style || "";
   if (userProfileInput) userProfileInput.value = s.user_profile || "";
   if (chkAutoTranslate) chkAutoTranslate.checked = s.auto_translate_on_startup !== false;
-  applyFontSizesToUi(s.dock_font_size || 14, s.card_font_size || 14);
+  applyFontSizesToUi(s.dock_font_size || 14, s.card_font_size || 14, s.tip_font_size || 13);
   document.getElementById("obLevel").value = s.study_level || "";
   document.getElementById("obStyle").value = s.study_style || "pop";
   document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
@@ -544,6 +555,7 @@ async function persistSettings() {
       autoTranslateOnStartup: chkAutoTranslate ? chkAutoTranslate.checked : undefined,
       dockFontSize: currentDockFontSize,
       cardFontSize: currentCardFontSize,
+      tipFontSize: currentTipFontSize,
     };
     const write = settingsWrites.catch(() => {}).then(() => invoke("save_settings", values));
     settingsWrites = write;
@@ -685,11 +697,29 @@ if (dockFontSlider) {
   dockFontSlider.addEventListener("change", persistSettings);
 }
 if (cardFontSlider) {
-  cardFontSlider.addEventListener("input", () => applyFontSizesToUi(null, cardFontSlider.value));
+  cardFontSlider.addEventListener("input", () => applyFontSizesToUi(null, cardFontSlider.value, null));
   cardFontSlider.addEventListener("change", persistSettings);
 }
+if (tipFontSlider) {
+  tipFontSlider.addEventListener("input", () => applyFontSizesToUi(null, null, tipFontSlider.value));
+  tipFontSlider.addEventListener("change", persistSettings);
+}
+if (btnTipFontDec) {
+  btnTipFontDec.addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyFontSizesToUi(null, null, currentTipFontSize - 1);
+    return persistSettings();
+  });
+}
+if (btnTipFontInc) {
+  btnTipFontInc.addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyFontSizesToUi(null, null, currentTipFontSize + 1);
+    return persistSettings();
+  });
+}
 listen("font-size-updated", (e) => {
-  if (e?.payload) applyFontSizesToUi(e.payload.dock_font_size, e.payload.card_font_size);
+  if (e?.payload) applyFontSizesToUi(e.payload.dock_font_size, e.payload.card_font_size, e.payload.tip_font_size);
 });
 
 function showQuiz(q) {
@@ -832,7 +862,32 @@ function populateSongSelect() {
 
 // Hover-to-Pause + Bilingual Tooltip
 let hoverTimer = null;
+let hideTipTimer = null;
+let tooltipHovered = false;
 let pausedByHover = false;
+
+function scheduleHideTooltip() {
+  clearTimeout(hideTipTimer);
+  hideTipTimer = setTimeout(async () => {
+    if (tooltipHovered) return;
+    clearComboHighlight();
+    tooltip.style.display = "none";
+    if (pausedByHover) {
+      pausedByHover = false;
+      await invoke("resume_from_hover").catch(() => {});
+    }
+  }, 220);
+}
+if (tooltip) {
+  tooltip.addEventListener("mouseenter", () => {
+    tooltipHovered = true;
+    clearTimeout(hideTipTimer);
+  });
+  tooltip.addEventListener("mouseleave", () => {
+    tooltipHovered = false;
+    scheduleHideTooltip();
+  });
+}
 
 function clearComboHighlight() {
   document.querySelectorAll(".tok.combo-hi").forEach((el) => el.classList.remove("combo-hi"));
@@ -913,15 +968,10 @@ function attachWordHover(el, tok, line, tokIdx, container) {
     if (tooltip.style.display === "block") positionTooltip(e.clientX, e.clientY);
   });
 
-  el.addEventListener("mouseleave", async () => {
+  el.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
     delete el.dataset.activeHover;
-    clearComboHighlight();
-    tooltip.style.display = "none";
-    if (pausedByHover) {
-      pausedByHover = false;
-      await invoke("resume_from_hover");
-    }
+    scheduleHideTooltip();
   });
 }
 
@@ -986,14 +1036,10 @@ function renderTokensInto(container, line, lineIdx) {
   tBtn.addEventListener("mousemove", (e) => {
     if (tooltip.style.display === "block") positionTooltip(e.clientX, e.clientY);
   });
-  tBtn.addEventListener("mouseleave", async () => {
+  tBtn.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
     delete tBtn.dataset.activeHover;
-    tooltip.style.display = "none";
-    if (pausedByHover) {
-      pausedByHover = false;
-      await invoke("resume_from_hover").catch(() => {});
-    }
+    scheduleHideTooltip();
   });
   tBtn.addEventListener("click", (e) => e.stopPropagation());
   container.appendChild(tBtn);

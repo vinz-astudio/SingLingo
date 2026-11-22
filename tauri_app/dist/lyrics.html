@@ -150,10 +150,17 @@
           </div>
         </label>
         <label class="set-font-row">
-          <span>歌词与翻译界面字号</span>
+          <span>歌词界面字号</span>
           <div class="set-font-ctrl">
             <input id="cardFontSlider" type="range" min="11" max="22" step="1" value="14" />
             <span id="cardFontVal" class="set-font-val">14 px</span>
+          </div>
+        </label>
+        <label class="set-font-row">
+          <span>翻译界面字号</span>
+          <div class="set-font-ctrl">
+            <input id="tipFontSlider" type="range" min="11" max="22" step="1" value="13" />
+            <span id="tipFontVal" class="set-font-val">13 px</span>
           </div>
         </label>
       </div>
@@ -290,6 +297,10 @@
       <span id="tipWord" class="tip-word"></span>
       <span id="tipPhon" class="tip-phon"></span>
       <span id="tipLevel" class="tip-phon"></span>
+      <div class="font-step-group" style="margin-left:auto;">
+        <button id="btnTipFontDec" class="font-step-btn" type="button" title="缩小翻译字号">A-</button>
+        <button id="btnTipFontInc" class="font-step-btn" type="button" title="放大翻译字号">A+</button>
+      </div>
     </div>
     <div id="tipPhrase" class="tip-phrase" style="display:none;"></div>
     <div id="tipZh" class="tip-zh"></div>

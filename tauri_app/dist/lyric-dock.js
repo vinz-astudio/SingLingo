@@ -159,14 +159,16 @@ function attachDockWordHover(span, tok, tokIdx, state) {
     }, 200);
   });
 
-  span.addEventListener("mouseleave", async () => {
+  span.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
     delete span.dataset.activeHover;
-    await invoke("hide_dock_tip").catch(() => {});
-    if (pausedByHover) {
-      pausedByHover = false;
-      await invoke("resume_from_hover").catch(() => {});
-    }
+    setTimeout(async () => {
+      await invoke("hide_dock_tip").catch(() => {});
+      if (pausedByHover) {
+        pausedByHover = false;
+        await invoke("resume_from_hover").catch(() => {});
+      }
+    }, 220);
   });
 }
 
@@ -236,13 +238,15 @@ function renderSlidingLyrics(state) {
           }).catch(() => {});
         }, 200);
       });
-      tBtn.addEventListener("mouseleave", async () => {
+      tBtn.addEventListener("mouseleave", () => {
         clearTimeout(tHoverTimer);
-        await invoke("hide_dock_tip").catch(() => {});
-        if (tPausedByHover) {
-          tPausedByHover = false;
-          await invoke("resume_from_hover").catch(() => {});
-        }
+        setTimeout(async () => {
+          await invoke("hide_dock_tip").catch(() => {});
+          if (tPausedByHover) {
+            tPausedByHover = false;
+            await invoke("resume_from_hover").catch(() => {});
+          }
+        }, 220);
       });
       tBtn.addEventListener("click", (e) => e.stopPropagation());
       lyricCurr.appendChild(tBtn);

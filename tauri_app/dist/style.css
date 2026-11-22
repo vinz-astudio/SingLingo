@@ -1092,9 +1092,14 @@ html, body {
   color: #c4b5fd;
   font-variant-numeric: tabular-nums;
 }
-.tip-zh, .tip-context, .lyric-detail-text {
+.lyric-detail-text {
   font-size: calc(var(--card-font-size, 14px) - 1px);
 }
+.tip-zh { font-size: var(--tip-font-size, 13px); }
+.tip-context, .tip-en, .tip-phrase {
+  font-size: calc(var(--tip-font-size, 13px) - 1px);
+}
+.tip-word { font-size: calc(var(--tip-font-size, 13px) + 1.5px); }
 
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 999px; }

@@ -686,6 +686,9 @@ fn pause_for_hover(state: State<'_, Mutex<AppState>>) -> bool {
 
 #[tauri::command]
 fn resume_from_hover(state: State<'_, Mutex<AppState>>) {
+    if DOCK_TIP_HOVERED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let mut st = state.lock().unwrap();
     if st.paused_by_hover {
         st.paused_by_hover = false;
@@ -974,6 +977,7 @@ fn save_settings(
     auto_translate_on_startup: Option<bool>,
     dock_font_size: Option<u32>,
     card_font_size: Option<u32>,
+    tip_font_size: Option<u32>,
 ) -> AppSettings {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
@@ -1012,6 +1016,13 @@ fn save_settings(
         let clamped = sz.clamp(11, 22);
         if st.settings.card_font_size != clamped {
             st.settings.card_font_size = clamped;
+            font_changed = true;
+        }
+    }
+    if let Some(sz) = tip_font_size {
+        let clamped = sz.clamp(11, 22);
+        if st.settings.tip_font_size != clamped {
+            st.settings.tip_font_size = clamped;
             font_changed = true;
         }
     }
@@ -1559,8 +1570,32 @@ fn show_dock_tip(app: tauri::AppHandle, client_x: f64, payload: serde_json::Valu
     let _ = tip.show();
 }
 
+static DOCK_TIP_HOVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
-fn hide_dock_tip(app: tauri::AppHandle) {
+fn set_dock_tip_hovered(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, hovered: bool) {
+    DOCK_TIP_HOVERED.store(hovered, std::sync::atomic::Ordering::SeqCst);
+    if !hovered {
+        if let Some(tip) = app.get_webview_window("dock-tip") {
+            let _ = tip.hide();
+        }
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.paused_by_hover {
+            st.paused_by_hover = false;
+            st.audio.resume();
+            let snap = st.snapshot(is_lyrics_visible(&app));
+            drop(st);
+            let _ = app.emit("state-changed", snap);
+        }
+    }
+}
+
+#[tauri::command]
+fn hide_dock_tip(app: tauri::AppHandle, force: Option<bool>) {
+    if force != Some(true) && DOCK_TIP_HOVERED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    DOCK_TIP_HOVERED.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(tip) = app.get_webview_window("dock-tip") {
         let _ = tip.hide();
     }
@@ -2578,6 +2613,7 @@ fn main() {
             open_settings_tab,
             show_dock_tip,
             hide_dock_tip,
+            set_dock_tip_hovered,
             get_settings,
             save_settings,
             save_placement_level,

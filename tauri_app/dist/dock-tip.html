@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <title>SingLingo · 查词提示</title>
   <style>
+    :root { --tip-font-size: 13px; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
@@ -21,31 +22,87 @@
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
       color: #f8fafc;
     }
-    .head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
-    .word { font-size: 14px; font-weight: 700; color: #fff; }
-    .phon { font-size: 11.5px; color: #a5b4fc; }
+    .head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .word { font-size: calc(var(--tip-font-size, 13px) + 1.5px); font-weight: 700; color: #fff; }
+    .phon { font-size: calc(var(--tip-font-size, 13px) - 1px); color: #a5b4fc; }
+    .font-btns { margin-left: auto; display: inline-flex; gap: 3px; flex-shrink: 0; }
+    .fbtn {
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(30, 41, 59, 0.72);
+      color: #cbd5e1;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .fbtn:hover { background: rgba(79, 70, 229, 0.5); color: #fff; }
     .phrase {
-      font-size: 11px; color: #a5f3fc;
+      font-size: calc(var(--tip-font-size, 13px) - 1px); color: #a5f3fc;
       background: rgba(56, 189, 248, 0.14);
       border-left: 2px solid #38bdf8;
       padding: 2px 6px; border-radius: 4px; margin-bottom: 4px;
     }
-    .zh { font-size: 12px; color: #fde68a; margin-bottom: 3px; }
-    .ctx { font-size: 11px; color: #cbd5e1; line-height: 1.4; }
+    .zh { font-size: var(--tip-font-size, 13px); color: #fde68a; margin-bottom: 3px; }
+    .ctx { font-size: calc(var(--tip-font-size, 13px) - 1px); color: #cbd5e1; line-height: 1.45; }
   </style>
 </head>
 <body>
-  <div class="tip-card">
+  <div id="tipCard" class="tip-card">
     <div class="head">
       <span id="w" class="word"></span>
       <span id="p" class="phon"></span>
+      <div class="font-btns">
+        <button id="tipDec" class="fbtn" type="button" title="缩小翻译字号 (快捷键 -)">A-</button>
+        <button id="tipInc" class="fbtn" type="button" title="放大翻译字号 (快捷键 +)">A+</button>
+      </div>
     </div>
     <div id="ph" class="phrase" style="display:none;"></div>
     <div id="zh" class="zh"></div>
     <div id="ctx" class="ctx"></div>
   </div>
   <script>
+    const { invoke } = window.__TAURI__.core;
     const { listen } = window.__TAURI__.event;
+    let tipSize = 13;
+    function applyTipSize(sz) {
+      tipSize = Math.max(11, Math.min(22, Number(sz) || 13));
+      document.documentElement.style.setProperty("--tip-font-size", `${tipSize}px`);
+    }
+    async function stepTipSize(delta) {
+      const next = Math.max(11, Math.min(22, tipSize + delta));
+      applyTipSize(next);
+      const s = await invoke("get_settings").catch(() => null);
+      if (s) {
+        await invoke("save_settings", {
+          aiMode: s.ai_mode || "off",
+          quizEnabled: s.quiz_enabled !== false,
+          tipFontSize: next,
+        }).catch(() => {});
+      }
+    }
+    document.getElementById("tipDec").addEventListener("click", () => stepTipSize(-1));
+    document.getElementById("tipInc").addEventListener("click", () => stepTipSize(1));
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); stepTipSize(1); }
+      else if (e.key === "-" || e.key === "_") { e.preventDefault(); stepTipSize(-1); }
+    });
+
+    const tipCard = document.getElementById("tipCard");
+    tipCard.addEventListener("mouseenter", () => {
+      invoke("set_dock_tip_hovered", { hovered: true }).catch(() => {});
+    });
+    tipCard.addEventListener("mouseleave", () => {
+      invoke("set_dock_tip_hovered", { hovered: false }).catch(() => {});
+    });
+
+    listen("font-size-updated", (e) => {
+      if (e?.payload?.tip_font_size) applyTipSize(e.payload.tip_font_size);
+    });
+    invoke("get_settings").then((s) => {
+      if (s?.tip_font_size) applyTipSize(s.tip_font_size);
+    }).catch(() => {});
+
     listen("dock-tip-data", ({ payload }) => {
       document.getElementById("w").textContent = payload.word || "";
       document.getElementById("p").textContent = payload.phonetic || "";

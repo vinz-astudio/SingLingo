@@ -690,6 +690,8 @@ pub struct AppSettings {
     pub dock_font_size: u32,
     #[serde(default = "default_font_size")]
     pub card_font_size: u32,
+    #[serde(default = "default_tip_font_size")]
+    pub tip_font_size: u32,
     #[serde(default = "default_loop_mode")]
     pub loop_mode: String,
     #[serde(default)]
@@ -718,6 +720,9 @@ fn default_volume() -> u32 {
 fn default_font_size() -> u32 {
     14
 }
+fn default_tip_font_size() -> u32 {
+    13
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -732,6 +737,7 @@ impl Default for AppSettings {
             auto_translate_on_startup: true,
             dock_font_size: default_font_size(),
             card_font_size: default_font_size(),
+            tip_font_size: default_tip_font_size(),
             loop_mode: default_loop_mode(),
             windows: Default::default(),
             lyric_offsets_ms: BTreeMap::new(),
