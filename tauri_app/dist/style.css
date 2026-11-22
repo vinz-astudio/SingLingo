@@ -772,22 +772,24 @@ html, body {
 .word-tooltip {
   position: fixed;
   z-index: 9999;
-  max-width: 260px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(260px, calc(100vh - 20px));
+  overflow-y: auto;
   padding: 8px 11px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(15, 23, 42, 0.96);
   backdrop-filter: blur(16px);
   border: 1px solid rgba(165, 180, 252, 0.35);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-  pointer-events: none;
+  pointer-events: auto;
   display: none;
 }
-.tip-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 3px; }
-.tip-word { font-size: 14px; font-weight: 700; color: #fff; }
-.tip-phon { font-size: 11.5px; color: #a5b4fc; }
-.tip-zh { font-size: 12.5px; color: #fde68a; margin-bottom: 3px; }
+.tip-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.tip-word { font-size: calc(var(--tip-font-size, 13px) + 1.5px); font-weight: 700; color: #fff; }
+.tip-phon { font-size: calc(var(--tip-font-size, 13px) - 1px); color: #a5b4fc; }
+.tip-zh { font-size: var(--tip-font-size, 13px); color: #fde68a; margin-bottom: 3px; }
 .tip-phrase {
-  font-size: 11.5px;
+  font-size: calc(var(--tip-font-size, 13px) - 1px);
   color: #a5f3fc;
   background: rgba(56, 189, 248, 0.14);
   border-left: 2px solid #38bdf8;
@@ -796,12 +798,12 @@ html, body {
   margin-bottom: 4px;
 }
 .tip-context {
-  font-size: 11.5px;
+  font-size: calc(var(--tip-font-size, 13px) - 1px);
   color: #e2e8f0;
-  line-height: 1.4;
+  line-height: 1.45;
   margin-bottom: 3px;
 }
-.tip-en { font-size: 11px; color: #94a3b8; line-height: 1.35; }
+.tip-en { font-size: calc(var(--tip-font-size, 13px) - 1.5px); color: #94a3b8; line-height: 1.38; }
 
 .settings-view {
   overflow-y: auto;

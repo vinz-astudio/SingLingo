@@ -1601,6 +1601,38 @@ fn hide_dock_tip(app: tauri::AppHandle, force: Option<bool>) {
     }
 }
 
+#[tauri::command]
+fn resize_dock_tip(app: tauri::AppHandle, height: f64) {
+    let Some(tip) = app.get_webview_window("dock-tip") else {
+        return;
+    };
+    let h = height.clamp(120.0, 280.0);
+    let _ = tip.set_size(tauri::Size::Logical(tauri::LogicalSize::new(320.0, h)));
+    let dock_edge = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .lyric_dock;
+    if let (Some(edge), Some(dock_win)) = (dock_edge, app.get_webview_window(lyric_dock::LABEL)) {
+        if let (Ok(dpos), Ok(dsz), Ok(tpos), Ok(tsz)) = (
+            dock_win.outer_position(),
+            dock_win.outer_size(),
+            tip.outer_position(),
+            tip.outer_size(),
+        ) {
+            let ty = match edge {
+                lyric_dock::Edge::Bottom => dpos.y - tsz.height as i32 - 6,
+                lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 6,
+            };
+            let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                tpos.x,
+                ty.max(4),
+            )));
+        }
+    }
+}
+
 static INGEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn valid_track_query(query: &str) -> bool {
@@ -2613,6 +2645,7 @@ fn main() {
             open_settings_tab,
             show_dock_tip,
             hide_dock_tip,
+            resize_dock_tip,
             set_dock_tip_hovered,
             get_settings,
             save_settings,

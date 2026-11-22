@@ -15,14 +15,17 @@
     }
     .tip-card {
       margin: 6px;
+      height: calc(100vh - 12px);
       padding: 10px 12px;
       border-radius: 14px;
       background: rgba(13, 17, 32, 0.96);
       border: 1px solid rgba(165, 180, 252, 0.36);
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
       color: #f8fafc;
+      display: flex;
+      flex-direction: column;
     }
-    .head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; flex-shrink: 0; }
     .word { font-size: calc(var(--tip-font-size, 13px) + 1.5px); font-weight: 700; color: #fff; }
     .phon { font-size: calc(var(--tip-font-size, 13px) - 1px); color: #a5b4fc; }
     .font-btns { margin-left: auto; display: inline-flex; gap: 3px; flex-shrink: 0; }
@@ -37,19 +40,27 @@
       cursor: pointer;
     }
     .fbtn:hover { background: rgba(79, 70, 229, 0.5); color: #fff; }
+    .tip-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .tip-scroll::-webkit-scrollbar { width: 4px; }
+    .tip-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
     .phrase {
       font-size: calc(var(--tip-font-size, 13px) - 1px); color: #a5f3fc;
       background: rgba(56, 189, 248, 0.14);
       border-left: 2px solid #38bdf8;
-      padding: 2px 6px; border-radius: 4px; margin-bottom: 4px;
+      padding: 2px 6px; border-radius: 4px; margin-bottom: 5px;
     }
-    .zh { font-size: var(--tip-font-size, 13px); color: #fde68a; margin-bottom: 3px; }
+    .zh { font-size: var(--tip-font-size, 13px); color: #fde68a; margin-bottom: 4px; line-height: 1.4; }
     .ctx { font-size: calc(var(--tip-font-size, 13px) - 1px); color: #cbd5e1; line-height: 1.45; }
   </style>
 </head>
 <body>
   <div id="tipCard" class="tip-card">
-    <div class="head">
+    <div id="tipHead" class="head">
       <span id="w" class="word"></span>
       <span id="p" class="phon"></span>
       <div class="font-btns">
@@ -57,17 +68,26 @@
         <button id="tipInc" class="fbtn" type="button" title="放大翻译字号 (快捷键 +)">A+</button>
       </div>
     </div>
-    <div id="ph" class="phrase" style="display:none;"></div>
-    <div id="zh" class="zh"></div>
-    <div id="ctx" class="ctx"></div>
+    <div id="tipScroll" class="tip-scroll">
+      <div id="ph" class="phrase" style="display:none;"></div>
+      <div id="zh" class="zh"></div>
+      <div id="ctx" class="ctx"></div>
+    </div>
   </div>
   <script>
     const { invoke } = window.__TAURI__.core;
     const { listen } = window.__TAURI__.event;
     let tipSize = 13;
+    function syncTipWindowHeight() {
+      const headH = document.getElementById("tipHead").offsetHeight || 24;
+      const bodyH = document.getElementById("tipScroll").scrollHeight || 60;
+      const needed = Math.min(280, Math.max(124, headH + bodyH + 38));
+      invoke("resize_dock_tip", { height: needed }).catch(() => {});
+    }
     function applyTipSize(sz) {
       tipSize = Math.max(11, Math.min(22, Number(sz) || 13));
       document.documentElement.style.setProperty("--tip-font-size", `${tipSize}px`);
+      requestAnimationFrame(syncTipWindowHeight);
     }
     async function stepTipSize(delta) {
       const next = Math.max(11, Math.min(22, tipSize + delta));
@@ -111,6 +131,7 @@
       else { ph.style.display = "none"; }
       document.getElementById("zh").textContent = payload.zh || "";
       document.getElementById("ctx").textContent = payload.ctx || "";
+      requestAnimationFrame(syncTipWindowHeight);
     });
   </script>
 </body>

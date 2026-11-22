@@ -97,7 +97,8 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
 .lyrics {
   position: relative;
   width: 100%;
-  height: 24px;
+  height: calc(var(--dock-font-size, 14px) * 1.45);
+  min-height: 24px;
   overflow: hidden;
   mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 6%, #000 94%, transparent 100%);
@@ -108,10 +109,11 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
   align-items: center;
   gap: 26px;
   white-space: nowrap;
-  height: 24px;
+  min-height: 24px;
+  height: 100%;
   transition: transform 0.14s linear;
 }
-.lyric { font-size: var(--dock-font-size, 14px); font-weight: 600; line-height: 24px; }
+.lyric { font-size: var(--dock-font-size, 14px); font-weight: 600; line-height: 1.35; }
 .lyric.prev { color: rgba(148, 163, 184, 0.52); font-size: calc(var(--dock-font-size, 14px) - 1.5px); font-weight: 400; }
 .icon.font-btn {
   width: 24px;
