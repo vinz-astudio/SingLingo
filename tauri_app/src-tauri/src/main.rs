@@ -401,7 +401,6 @@ fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Playba
     snap
 }
 
-#[derive(Serialize)]
 #[derive(Clone, Serialize)]
 struct DockPlayback {
     edge: lyric_dock::Edge,
