@@ -5,34 +5,251 @@ mod data;
 mod loudness;
 mod lyric_dock;
 mod singo;
+mod stretch;
 mod window_preferences;
 
 use audio::WinAudio;
 use data::{
-    analyze_hover_context, explain_line_fast, generate_quiz, ielts_advice, level_rank, load_songs,
-    phrase_notes, practice_advice, recommend_song, valid_ielts, AppSettings, ContextLookupResult,
-    DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
+    analyze_hover_context, explain_line_fast, generate_quiz_with_songs, ielts_advice, level_rank,
+    load_songs, phrase_notes, practice_advice, recommend_song, valid_ielts, AppSettings,
+    ContextLookupResult, DictEntry, DictionaryStore, QuizQuestion, Song, StudyLog,
 };
 use serde::Serialize;
 use singo::{track_text, Action, ChatTurn, Recommendation};
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use tauri::{
     menu::{MenuBuilder, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, State,
 };
 
-fn resolve_python(base_dir: &Path) -> PathBuf {
-    let bundled = base_dir.join("python").join("python.exe");
-    if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from("python")
+static ACTIVE_ALIGN_PID: AtomicU32 = AtomicU32::new(0);
+static INTERACTIVE_AI_WAITERS: AtomicUsize = AtomicUsize::new(0);
+static LYRICS_VISIBLE: AtomicBool = AtomicBool::new(false);
+static AI_CACHE_MEM: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+static CHILD_JOB_HANDLE: OnceLock<isize> = OnceLock::new();
+
+pub(crate) fn set_lyrics_visible_flag(visible: bool) {
+    LYRICS_VISIBLE.store(visible, Ordering::Relaxed);
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct IoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct JobObjectBasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct JobObjectExtendedLimitInformation {
+    basic_limit_information: JobObjectBasicLimitInformation,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(lpJobAttributes: *const core::ffi::c_void, lpName: *const u16) -> isize;
+    fn SetInformationJobObject(
+        hJob: isize,
+        JobObjectInformationClass: i32,
+        lpJobObjectInformation: *const core::ffi::c_void,
+        cbJobObjectInformationLength: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(hJob: isize, hProcess: isize) -> i32;
+}
+
+pub(crate) fn assign_child_to_job(child: &Child) {
+    let job = *CHILD_JOB_HANDLE.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h != 0 {
+            let mut info = JobObjectExtendedLimitInformation::default();
+            // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_PROCESS_MEMORY (0x0100)
+            info.basic_limit_information.limit_flags = 0x0000_2000 | 0x0000_0100;
+            info.process_memory_limit = 768 * 1024 * 1024; // Hard 768 MB cap per helper process
+            let _ = SetInformationJobObject(
+                h,
+                9, // JobObjectExtendedLimitInformation
+                (&info as *const JobObjectExtendedLimitInformation).cast(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+        }
+        h
+    });
+    if job != 0 {
+        unsafe {
+            let _ = AssignProcessToJobObject(job, child.as_raw_handle() as isize);
+        }
     }
+}
+
+struct InteractiveAiGuard;
+impl InteractiveAiGuard {
+    fn acquire() -> Self {
+        INTERACTIVE_AI_WAITERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for InteractiveAiGuard {
+    fn drop(&mut self) {
+        INTERACTIVE_AI_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+    pid_slot: Option<&'static AtomicU32>,
+) -> Result<std::process::Output, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    assign_child_to_job(&child);
+    let pid = child.id();
+    if let Some(slot) = pid_slot {
+        slot.store(pid, Ordering::SeqCst);
+    }
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_pipe.take() {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_pipe.take() {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(slot) = pid_slot {
+                        slot.store(0, Ordering::SeqCst);
+                    }
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err("执行超时，已自动终止后台进程以防卡死".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            Err(e) => {
+                kill_process_tree(pid);
+                if let Some(slot) = pid_slot {
+                    slot.store(0, Ordering::SeqCst);
+                }
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(e.to_string());
+            }
+        }
+    };
+    if let Some(slot) = pid_slot {
+        slot.store(0, Ordering::SeqCst);
+    }
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn clamp_to_window_monitor_y(
+    win: &tauri::WebviewWindow,
+    raw_y: i32,
+    popup_h: i32,
+    margin: i32,
+) -> i32 {
+    if let Ok(Some(mon)) = win.current_monitor() {
+        let min_y = mon.position().y + margin;
+        let max_y = (mon.position().y + mon.size().height as i32 - popup_h - margin).max(min_y);
+        raw_y.clamp(min_y, max_y)
+    } else {
+        raw_y
+    }
+}
+
+fn python_env_score(py: &Path) -> Option<u32> {
+    let mut cmd = Command::new(py);
+    cmd.args([
+        "-c",
+        "import importlib.util as u; print(1 + int(bool(u.find_spec('requests'))) * 2 + int(bool(u.find_spec('yt_dlp'))) * 4 + int(bool(u.find_spec('spacy'))))",
+    ]);
+    let out = run_command_with_timeout(cmd, std::time::Duration::from_secs(4), None).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok()
+}
+
+fn resolve_python(base_dir: &Path) -> PathBuf {
+    static RESOLVED: OnceLock<PathBuf> = OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            let candidates = [
+                base_dir.join("python").join("python.exe"),
+                base_dir.join(".venv").join("Scripts").join("python.exe"),
+                PathBuf::from("python"),
+            ];
+            let mut best: Option<(u32, PathBuf)> = None;
+            for cand in candidates {
+                if cand.is_absolute() && !cand.is_file() {
+                    continue;
+                }
+                if let Some(score) = python_env_score(&cand) {
+                    if score >= 7 {
+                        return cand;
+                    }
+                    if best.as_ref().is_none_or(|(b_score, _)| score > *b_score) {
+                        best = Some((score, cand));
+                    }
+                }
+            }
+            best.map(|(_, p)| p).unwrap_or_else(|| PathBuf::from("python"))
+        })
+        .clone()
 }
 
 struct AiWorkerState {
@@ -42,7 +259,7 @@ struct AiWorkerState {
     api_model: String,
     api_key: String,
     failed: bool,
-    child: Option<(Child, ChildStdin, BufReader<ChildStdout>)>,
+    child: Option<(Child, ChildStdin, mpsc::Receiver<String>)>,
 }
 
 impl AiWorkerState {
@@ -72,6 +289,7 @@ impl AiWorkerState {
 
     fn stop(&mut self) {
         if let Some((mut child, _, _)) = self.child.take() {
+            kill_process_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -96,7 +314,7 @@ impl AiWorkerState {
         let response = self.call_json(&serde_json::json!({ "cmd": "status" }));
         match response.as_ref().and_then(|value| value["capability"].as_str()) {
             Some("guided") if provider == "api" => "guided",
-            Some("conversation") if provider == "advanced" => "conversation",
+            Some("conversation") if provider == "api" => "conversation",
             _ => "missing",
         }
     }
@@ -125,22 +343,35 @@ impl AiWorkerState {
                 cmd.env("SINGO_API_KEY", &self.api_key);
             }
             if let Ok(mut ch) = cmd.spawn() {
+                assign_child_to_job(&ch);
                 if let (Some(stdin), Some(stdout)) = (ch.stdin.take(), ch.stdout.take()) {
-                    self.child = Some((ch, stdin, BufReader::new(stdout)));
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            if !line.trim().is_empty() && tx.send(line).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    self.child = Some((ch, stdin, rx));
+                } else {
+                    kill_process_tree(ch.id());
+                    let _ = ch.kill();
+                    let _ = ch.wait();
                 }
             }
         }
-        let (_, stdin, reader) = self.child.as_mut()?;
+        let (_, stdin, rx) = self.child.as_mut()?;
         let line = format!("{}\n", req.to_string());
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
             self.stop();
             return None;
         }
-        let mut resp = String::new();
-        if !matches!(reader.read_line(&mut resp), Ok(count) if count > 0) {
+        let Ok(resp) = rx.recv_timeout(std::time::Duration::from_secs(32)) else {
             self.stop();
             return None;
-        }
+        };
         serde_json::from_str::<serde_json::Value>(resp.trim()).ok()
     }
 
@@ -163,6 +394,8 @@ struct AppState {
     settings: AppSettings,
     pending_quiz_resume: bool,
     active_quiz: Option<QuizQuestion>,
+    quiz_turn: usize,
+    snippet_stop_at_ms: Option<u64>,
     pending_chat_import: singo::PendingImport,
 }
 
@@ -238,8 +471,11 @@ impl AppState {
         let songs = load_songs(&media_dir, &dict.oxford);
         let log = StudyLog::load(&media_dir);
         let settings = AppSettings::load(&media_dir);
+        set_lyrics_visible_flag(
+            settings.lyric_dock.is_none() && settings.windows.lyrics_visible_or_default(),
+        );
         let mut audio = WinAudio::new(&media_dir);
-        for song in &songs {
+        for song in songs.iter().take(2) {
             if let Some(path) = song.mp3_path(&media_dir) {
                 audio.loudness.prepare(&path, false);
             }
@@ -263,6 +499,8 @@ impl AppState {
             settings,
             pending_quiz_resume: false,
             active_quiz: None,
+            quiz_turn: 0,
+            snippet_stop_at_ms: None,
             pending_chat_import: singo::PendingImport::default(),
         };
         if !st.songs.is_empty() {
@@ -288,6 +526,7 @@ impl AppState {
         self.current_idx = Some(idx);
         self.active_line_idx = 0;
         self.paused_by_hover = false;
+        self.snippet_stop_at_ms = None;
         self.current_play_recorded = false;
         if let Some(p) = mp3 {
             if self.audio.load(&p) && auto_play {
@@ -314,6 +553,13 @@ impl AppState {
         }
         self.audio.sync_clock_from_mci();
         let pos_ms = self.audio.position_ms();
+        if let Some(stop_ms) = self.snippet_stop_at_ms {
+            if !self.audio.in_seek_grace(250) && pos_ms >= stop_ms {
+                self.snippet_stop_at_ms = None;
+                self.audio.pause();
+                return None;
+            }
+        }
         let near_end = self.audio.length_ms == 0 || pos_ms + 1500 >= self.audio.length_ms;
         let stopped = near_end && self.audio.is_stopped();
         if !self.audio.in_seek_grace(320) {
@@ -375,7 +621,17 @@ impl AppState {
 
     fn quiz_question(&mut self) -> Option<QuizQuestion> {
         if self.active_quiz.is_none() {
-            self.active_quiz = generate_quiz(&self.log, &self.dict);
+            self.active_quiz = generate_quiz_with_songs(
+                &self.log,
+                &self.dict,
+                &self.songs,
+                &self.media_dir,
+                &self.settings.lyric_offsets_ms,
+                self.quiz_turn,
+            );
+            if self.active_quiz.is_some() {
+                self.quiz_turn = self.quiz_turn.wrapping_add(1);
+            }
         }
         self.active_quiz.clone()
     }
@@ -454,10 +710,8 @@ fn line_at_position(lines: &[data::LyricLine], pos_ms: u64, offset_ms: i32) -> u
     lines.partition_point(|line| lyric_time_ms(line.time, offset_ms) <= pos_ms).saturating_sub(1)
 }
 
-fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {
-    app.get_webview_window("lyrics")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
+fn is_lyrics_visible(_app: &tauri::AppHandle) -> bool {
+    LYRICS_VISIBLE.load(Ordering::Relaxed)
 }
 
 fn finish_splash_inner(app: &tauri::AppHandle) {
@@ -487,30 +741,45 @@ fn finish_splash(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn get_songs(state: State<'_, Mutex<AppState>>) -> Vec<Song> {
-    let st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let mut songs = st.songs.clone();
-    for song in &mut songs {
-        let analysis = &mut song.analysis;
-        analysis.vocabulary.explanation = analysis.vocabulary_report(&st.settings.study_level, &st.log);
-        for word in analysis.lines.iter_mut().flat_map(|line| &mut line.tokens) {
-            word.vocabulary_focus = word.focus_for(&st.settings.study_level, analysis.vocabulary.level);
-            word.vocabulary_review = word.needs_review(&st.log);
+async fn get_songs(app: tauri::AppHandle) -> Vec<Song> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let (mut songs, study_level, log) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            (st.songs.clone(), st.settings.study_level.clone(), st.log.clone())
+        };
+        for song in &mut songs {
+            let analysis = &mut song.analysis;
+            analysis.vocabulary.explanation = analysis.vocabulary_report(&study_level, &log);
+            for word in analysis.lines.iter_mut().flat_map(|line| &mut line.tokens) {
+                word.vocabulary_focus = word.focus_for(&study_level, analysis.vocabulary.level);
+                word.vocabulary_review = word.needs_review(&log);
+            }
         }
-    }
-    songs
+        songs
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let quiz = st.sync_playback();
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
+async fn get_song_lines(state: State<'_, Mutex<AppState>>, song_idx: usize) -> Result<Vec<data::LyricLine>, String> {
+    let st = state.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(st.songs.get(song_idx).map(|s| s.analysis.lines.clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn get_state(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Result<PlaybackState, String> {
+    let (quiz, snap) = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let q = st.sync_playback();
+        let s = st.snapshot(is_lyrics_visible(&app));
+        (q, s)
+    };
     if let Some(q) = quiz {
         let _ = app.emit("show-quiz", q);
     }
-    snap
+    Ok(snap)
 }
 
 #[derive(Clone, Serialize)]
@@ -530,14 +799,17 @@ struct DockPlayback {
     line_start_ms: u64,
     line_end_ms: u64,
     loop_mode: String,
+    playback_speed: f32,
     volume: u32,
     lyric_offset_ms: i32,
 }
 
 #[tauri::command]
-fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlayback> {
+async fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Result<Option<DockPlayback>, String> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let edge = st.settings.lyric_dock?;
+    let Some(edge) = st.settings.lyric_dock else {
+        return Ok(None);
+    };
     st.sync_playback();
     let (song_title, grammar_focus, text, prev_text, next_text, tokens, line_start_ms, line_end_ms) =
         if let Some(song) = st.current_song() {
@@ -587,7 +859,7 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
                 5000,
             )
         };
-    Some(DockPlayback {
+    Ok(Some(DockPlayback {
         edge,
         is_playing: st.audio.is_playing,
         song_idx: st.current_idx,
@@ -603,9 +875,10 @@ fn get_lyric_dock_state(state: State<'_, Mutex<AppState>>) -> Option<DockPlaybac
         line_start_ms,
         line_end_ms,
         loop_mode: st.loop_mode.clone(),
+        playback_speed: st.audio.speed,
         volume: st.audio.volume,
         lyric_offset_ms: st.current_song().map_or(0, |song| st.lyric_offset(song)),
-    })
+    }))
 }
 
 #[tauri::command]
@@ -618,9 +891,28 @@ fn set_lyric_dock(app: tauri::AppHandle, edge: Option<lyric_dock::Edge>) -> Resu
     Ok(())
 }
 
+#[tauri::command]
+fn move_lyric_dock_to_cursor(app: tauri::AppHandle, x: i32, y: i32) -> Result<(), String> {
+    lyric_dock::move_to_point(&app, x, y, true)
+}
+
+#[tauri::command]
+fn cycle_lyric_dock_screen(app: tauri::AppHandle) -> Result<(), String> {
+    lyric_dock::cycle_screen(&app)
+}
+
+#[tauri::command]
+fn start_lyric_dock_drag(app: tauri::AppHandle, grab_x: Option<f64>) -> Result<(), String> {
+    lyric_dock::start_interactive_drag(&app, grab_x.unwrap_or(18.0))
+}
+
+#[tauri::command]
+fn get_monitor_count(app: tauri::AppHandle) -> usize {
+    app.available_monitors().map(|m| m.len()).unwrap_or(1)
+}
+
 fn ai_mode_label(ai_mode: &str) -> &'static str {
     match ai_mode {
-        "advanced" => "内置离线 AI",
         "api" => "在线大模型 API",
         _ => "轻量伴学",
     }
@@ -672,6 +964,9 @@ fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
             "profile": profile,
         });
         let reply_opt = {
+            while INTERACTIVE_AI_WAITERS.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
             let ai = app.state::<Mutex<AiWorkerState>>();
             let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
             aist.call_json(&req)
@@ -681,13 +976,12 @@ fn precache_song_sync(app: &tauri::AppHandle, song_idx: usize) {
             if !reply.is_empty() {
                 write_ai_cache(&base_dir, cache_key, reply);
                 updated_any = true;
-                if idx % 2 == 0 {
+                if idx % 5 == 0 {
                     let _ = app.emit("library-updated", ());
                 }
             }
         }
-        let cooldown_ms = if ai_mode == "advanced" { 450 } else { 120 };
-        std::thread::sleep(std::time::Duration::from_millis(cooldown_ms));
+        std::thread::sleep(std::time::Duration::from_millis(350));
     }
     if updated_any {
         write_ai_cache(
@@ -706,157 +1000,168 @@ fn spawn_song_precache(app: tauri::AppHandle, song_idx: usize) {
     });
 }
 
-fn spawn_resume_incomplete_translations(app: tauri::AppHandle) {
-    let (ai_mode, auto_resume, current_idx) = {
-        let state = app.state::<Mutex<AppState>>();
-        let st = state.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            st.settings.ai_mode.clone(),
-            st.settings.auto_translate_on_startup,
-            st.current_idx,
-        )
-    };
-    if ai_mode == "off" || !auto_resume {
-        return;
-    }
-    let Some(idx) = current_idx else {
-        return;
-    };
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        precache_song_sync(&app, idx);
-        let _ = app.emit("library-updated", ());
-    });
-}
-
 #[tauri::command]
-fn load_song(
+async fn load_song(
     app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
     idx: usize,
-    auto_play: bool,
-) -> PlaybackState {
+    auto_play: Option<bool>,
+) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.load_song_inner(idx, auto_play.unwrap_or(true));
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_play(app: tauri::AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.paused_by_hover = false;
+            if st.current_idx.is_none() && !st.songs.is_empty() {
+                st.load_song_inner(0, true);
+            } else if st.audio.is_playing {
+                st.audio.pause();
+            } else if st.audio.length_ms > 0 {
+                st.audio.resume();
+                st.record_current_play();
+            } else if let Some(i) = st.current_idx {
+                st.load_song_inner(i, true);
+            }
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pause_for_hover(state: State<'_, Mutex<AppState>>) -> Result<bool, String> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    st.load_song_inner(idx, auto_play);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
-    spawn_song_precache(app.clone(), idx);
-    let _ = app.emit("state-changed", snap.clone());
-    snap
-}
-
-#[tauri::command]
-fn toggle_play(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    st.paused_by_hover = false;
-    if st.current_idx.is_none() && !st.songs.is_empty() {
-        st.load_song_inner(0, true);
-    } else if st.audio.is_playing {
-        st.audio.pause();
-    } else if st.audio.length_ms > 0 {
-        st.audio.resume();
-        st.record_current_play();
-    } else if let Some(i) = st.current_idx {
-        st.load_song_inner(i, true);
-    }
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
-}
-
-#[tauri::command]
-fn pause_for_hover(state: State<'_, Mutex<AppState>>) -> bool {
-    let mut st = state.lock().unwrap();
     if st.audio.is_playing {
         st.audio.pause();
         st.paused_by_hover = true;
-        return true;
+        return Ok(true);
     }
-    false
+    Ok(false)
 }
 
 #[tauri::command]
-fn resume_from_hover(state: State<'_, Mutex<AppState>>) {
+async fn resume_from_hover(state: State<'_, Mutex<AppState>>) -> Result<(), String> {
     if DOCK_TIP_HOVERED.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
+        return Ok(());
     }
-    let mut st = state.lock().unwrap();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     if st.paused_by_hover {
         st.paused_by_hover = false;
         if !st.audio.is_playing {
             st.audio.resume();
         }
     }
+    Ok(())
 }
 
 #[tauri::command]
-fn seek_ms(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, ms: u64, auto_play: Option<bool>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    if auto_play.unwrap_or(false) && !st.audio.is_playing {
-        st.audio.seek_and_play(ms);
-        st.record_current_play();
-    } else {
-        st.audio.seek_ms(ms);
-    }
-    if let Some(song) = st.current_song().filter(|song| song.has_timed_lyrics()) {
-        st.active_line_idx = line_at_position(&song.analysis.lines, ms, st.lyric_offset(song));
-    }
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn seek_ms(app: tauri::AppHandle, ms: u64, auto_play: Option<bool>) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            if auto_play.unwrap_or(false) && !st.audio.is_playing {
+                st.audio.seek_and_play(ms);
+                st.record_current_play();
+            } else {
+                st.audio.seek_ms(ms);
+            }
+            if let Some(song) = st.current_song().filter(|song| song.has_timed_lyrics()) {
+                st.active_line_idx = line_at_position(&song.analysis.lines, ms, st.lyric_offset(song));
+            }
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn seek_line(
-    app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
-    line_idx: usize,
-) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    st.select_lyric_line(line_idx, true);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn seek_line(app: tauri::AppHandle, line_idx: usize) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.select_lyric_line(line_idx, true);
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn prev_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    let target = st.active_line_idx.saturating_sub(1);
-    st.select_lyric_line(target, false);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn prev_line(app: tauri::AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let target = st.active_line_idx.saturating_sub(1);
+            st.select_lyric_line(target, false);
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn next_line(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    let target = st.active_line_idx + 1;
-    st.select_lyric_line(target, false);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn next_line(app: tauri::AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let target = st.active_line_idx + 1;
+            st.select_lyric_line(target, false);
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn detect_leading_silence_ms(mp3_path: &Path, noise_db: i32) -> Option<i32> {
     let af = format!("silencedetect=noise={noise_db}dB:d=0.35");
-    let out = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-i",
-            &mp3_path.to_string_lossy(),
-            "-t",
-            "20",
-            "-af",
-            &af,
-            "-f",
-            "null",
-            "-",
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-i",
+        &mp3_path.to_string_lossy(),
+        "-t",
+        "20",
+        "-af",
+        &af,
+        "-f",
+        "null",
+        "-",
+    ]);
+    let out = run_command_with_timeout(cmd, std::time::Duration::from_secs(10), None).ok()?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     for line in stderr.lines() {
         if let Some(rest) = line.split("silence_end:").nth(1) {
@@ -882,11 +1187,181 @@ fn is_non_sung_lyric_line(text: &str) -> bool {
         || low.starts_with("produced by")
 }
 
+fn run_media_align_sync(
+    app: &tauri::AppHandle,
+    song_id: &str,
+    mode: &str,
+) -> Result<String, String> {
+    let (base_dir, api_url, api_model, api_key) = {
+        let state = app.state::<Mutex<AppState>>();
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            st.base_dir.clone(),
+            st.settings.api_base_url.clone(),
+            st.settings.api_model.clone(),
+            st.settings.api_key.clone(),
+        )
+    };
+    let script = base_dir.join("backend").join("media_align.py");
+    if !script.is_file() {
+        return Err("未找到 backend/media_align.py".to_string());
+    }
+    let py = resolve_python(&base_dir);
+    let mut cmd = Command::new(py);
+    cmd.arg(&script)
+        .arg("--song-id")
+        .arg(song_id)
+        .arg("--mode")
+        .arg(mode);
+    if !api_url.is_empty() {
+        cmd.env("SINGO_API_URL", &api_url);
+    }
+    if !api_model.is_empty() {
+        cmd.env("SINGO_API_MODEL", &api_model);
+    }
+    if !api_key.is_empty() {
+        cmd.env("SINGO_API_KEY", &api_key);
+    }
+    let out = run_command_with_timeout(
+        cmd,
+        std::time::Duration::from_secs(150),
+        Some(&ACTIVE_ALIGN_PID),
+    )
+    .map_err(|e| format!("听音对齐未能完成：{e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let parsed = serde_json::from_str::<serde_json::Value>(&stdout)
+        .map_err(|_| format!("听音对齐返回无效结果：{}", stdout.chars().take(160).collect::<String>()))?;
+    if parsed["ok"] != true {
+        let err = parsed["error"].as_str().unwrap_or("听音对齐失败");
+        return Err(err.to_string());
+    }
+
+    let library_changed = parsed["library_changed"].as_bool().unwrap_or(false);
+    let offset_opt = parsed["offset_ms"].as_i64().map(|v| v.clamp(-30_000, 30_000) as i32);
+    let message = parsed["message"].as_str().unwrap_or("对齐完成。").to_string();
+
+    let state = app.state::<Mutex<AppState>>();
+    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+    let was_playing = st.audio.is_playing;
+    let pos_ms = st.audio.position_ms();
+    if library_changed {
+        let current_id = st.current_song().map(|s| s.id.clone());
+        st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+        st.current_idx = current_id.and_then(|id| st.songs.iter().position(|s| s.id == id));
+        if st.current_song().is_some_and(|s| s.id == song_id) {
+            if let Some(idx) = st.current_idx {
+                st.load_song_inner(idx, was_playing);
+                if pos_ms > 0 {
+                    st.audio.seek_ms(pos_ms);
+                }
+            }
+        }
+    }
+    if let Some(offset_ms) = offset_opt {
+        let mut settings = st.settings.clone();
+        if offset_ms == 0 {
+            settings.lyric_offsets_ms.remove(song_id);
+        } else {
+            settings.lyric_offsets_ms.insert(song_id.to_string(), offset_ms);
+        }
+        settings.try_save(&st.media_dir)?;
+        st.settings = settings;
+        if let Some(song) = st.current_song().filter(|s| s.id == song_id).cloned() {
+            st.active_line_idx = line_at_position(&song.analysis.lines, st.audio.position_ms(), offset_ms);
+        }
+    }
+    let snap = st.snapshot(is_lyrics_visible(app));
+    drop(st);
+    if library_changed {
+        let _ = app.emit("songs-updated", ());
+        let _ = app.emit("library-updated", ());
+    }
+    let _ = app.emit("state-changed", snap);
+    Ok(message)
+}
+
+fn run_repair_audio_sync(
+    app: &tauri::AppHandle,
+    song_id: Option<&str>,
+    all_missing: bool,
+) -> Result<String, String> {
+    let (base_dir, api_url, api_model, api_key) = {
+        let state = app.state::<Mutex<AppState>>();
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            st.base_dir.clone(),
+            st.settings.api_base_url.clone(),
+            st.settings.api_model.clone(),
+            st.settings.api_key.clone(),
+        )
+    };
+    let script = base_dir.join("backend").join("media_align.py");
+    if !script.is_file() {
+        return Err("未找到 backend/media_align.py".to_string());
+    }
+    let py = resolve_python(&base_dir);
+    let mut cmd = Command::new(py);
+    cmd.arg(&script).arg("--mode").arg("repair_missing");
+    if let Some(id) = song_id {
+        cmd.arg("--song-id").arg(id);
+    }
+    if all_missing || song_id.is_none() {
+        cmd.arg("--all-missing");
+    }
+    if !api_url.is_empty() {
+        cmd.env("SINGO_API_URL", &api_url);
+    }
+    if !api_model.is_empty() {
+        cmd.env("SINGO_API_MODEL", &api_model);
+    }
+    if !api_key.is_empty() {
+        cmd.env("SINGO_API_KEY", &api_key);
+    }
+    let out = run_command_with_timeout(
+        cmd,
+        std::time::Duration::from_secs(150),
+        Some(&ACTIVE_ALIGN_PID),
+    )
+    .map_err(|e| format!("音频补齐未能完成：{e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let parsed = serde_json::from_str::<serde_json::Value>(&stdout)
+        .map_err(|_| format!("音频补齐返回无效结果：{}", stdout.chars().take(160).collect::<String>()))?;
+    let library_changed = parsed["library_changed"].as_bool().unwrap_or(false);
+    if parsed["ok"] != true && !library_changed {
+        let err = parsed["error"].as_str().unwrap_or("补齐本地音频失败");
+        return Err(err.to_string());
+    }
+    let message = parsed["message"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("音频检查与补齐已完成。")
+        .to_string();
+
+    if library_changed {
+        let state = app.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let current_id = st.current_song().map(|s| s.id.clone());
+        st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+        st.current_idx = current_id.and_then(|id| st.songs.iter().position(|s| s.id == id));
+        if let Some(idx) = st.current_idx {
+            if !st.audio.is_playing {
+                st.load_song_inner(idx, false);
+            }
+        }
+        let snap = st.snapshot(is_lyrics_visible(app));
+        drop(st);
+        let _ = app.emit("songs-updated", ());
+        let _ = app.emit("library-updated", ());
+        let _ = app.emit("state-changed", snap);
+    }
+    Ok(message)
+}
+
 #[tauri::command]
 async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<AppState>>();
-        let (target_id, mp3_path, first_lyric_ms, last_lyric_ms, lrc_dur_ms, audio_dur_ms, title) = {
+        let (target_id, ai_mode, mp3_path, first_lyric_ms, last_lyric_ms, lrc_dur_ms, audio_dur_ms, title) = {
             let st = state.lock().unwrap_or_else(|e| e.into_inner());
             let song = match &song_id {
                 Some(id) => st.songs.iter().find(|s| &s.id == id),
@@ -912,8 +1387,13 @@ async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) 
                 .unwrap_or(0);
             let lrc_dur = song.duration.map(|d| (d * 1000.0).round() as i32).unwrap_or(0);
             let audio_dur = st.audio.length_ms as i32;
-            (song.id.clone(), mp3, first_ms, last_ms, lrc_dur, audio_dur, song.title.clone())
+            (song.id.clone(), st.settings.ai_mode.clone(), mp3, first_ms, last_ms, lrc_dur, audio_dur, song.title.clone())
         };
+        if ai_mode == "api" {
+            if let Ok(msg) = run_media_align_sync(&app, &target_id, "smart") {
+                return Ok(msg);
+            }
+        }
         let silence_36 = detect_leading_silence_ms(&mp3_path, -36).unwrap_or(0);
         let silence_28 = if silence_36 <= 500 && audio_dur_ms > lrc_dur_ms + 1200 {
             detect_leading_silence_ms(&mp3_path, -28).unwrap_or(0)
@@ -956,105 +1436,168 @@ async fn auto_sync_lyric_timing(app: tauri::AppHandle, song_id: Option<String>) 
 }
 
 #[tauri::command]
-fn adjust_lyric_timing(
+async fn adjust_lyric_timing(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     song_id: String,
     step_ms: i32,
 ) -> Result<PlaybackState, String> {
-    if !matches!(step_ms, -250 | 0 | 250) { return Err("Invalid timing step".into()); }
-    let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
-    let song = st.current_song().filter(|song| song.id == song_id && song.has_timed_lyrics())
-        .ok_or("Current song changed or has no timing")?;
-    let offset = if step_ms == 0 { 0 } else { (st.lyric_offset(song) + step_ms).clamp(-30_000, 30_000) };
-    let line = line_at_position(&song.analysis.lines, st.audio.position_ms(), offset);
-    let mut settings = st.settings.clone();
-    if offset == 0 {
-        settings.lyric_offsets_ms.remove(&song_id);
-    } else {
-        settings.lyric_offsets_ms.insert(song_id, offset);
+    if !matches!(step_ms, -500 | -250 | 0 | 250 | 500) {
+        return Err("Invalid timing step".into());
     }
-    settings.try_save(&st.media_dir)?;
-    st.settings = settings;
-    st.active_line_idx = line;
-    let snap = st.snapshot(is_lyrics_visible(&app));
+    let (settings, media_dir, snap) = {
+        let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+        let song = st
+            .current_song()
+            .filter(|song| song.id == song_id && song.has_timed_lyrics())
+            .ok_or("Current song changed or has no timing")?;
+        let offset = if step_ms == 0 {
+            0
+        } else {
+            (st.lyric_offset(song) + step_ms).clamp(-30_000, 30_000)
+        };
+        let line = line_at_position(&song.analysis.lines, st.audio.position_ms(), offset);
+        let mut settings = st.settings.clone();
+        if offset == 0 {
+            settings.lyric_offsets_ms.remove(&song_id);
+        } else {
+            settings.lyric_offsets_ms.insert(song_id, offset);
+        }
+        st.settings = settings.clone();
+        st.active_line_idx = line;
+        (settings, st.media_dir.clone(), st.snapshot(is_lyrics_visible(&app)))
+    };
+    settings.try_save(&media_dir)?;
     let _ = app.emit("state-changed", snap.clone());
     Ok(snap)
 }
 
 #[tauri::command]
-fn prev_song(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    st.prev_song_inner();
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn shift_lyric_offset(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    step_ms: i32,
+) -> Result<PlaybackState, String> {
+    let song_id = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.current_song()
+            .filter(|s| s.has_timed_lyrics())
+            .map(|s| s.id.clone())
+            .ok_or("当前歌曲没有时间轴歌词")?
+    };
+    adjust_lyric_timing(app, state, song_id, step_ms).await
 }
 
 #[tauri::command]
-fn next_song(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap();
-    st.next_song_inner();
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn prev_song(app: tauri::AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.prev_song_inner();
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_playback_speed(
+async fn next_song(app: tauri::AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.next_song_inner();
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("state-changed", snap.clone());
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_playback_speed(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     speed: f32,
-) -> PlaybackState {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let clamped = speed.clamp(0.5, 2.0);
-    st.audio.set_speed(clamped);
-    st.settings.playback_speed = clamped;
-    st.settings.save(&st.media_dir);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
-    let _ = app.emit("state-changed", snap.clone());
-    snap
-}
-
-#[tauri::command]
-fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let v = vol.min(100);
-    st.audio.set_volume(v);
-    if st.settings.volume != v {
-        st.settings.volume = v;
-        st.settings.save(&st.media_dir);
-    }
-}
-
-#[tauri::command]
-fn set_loop_mode(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, mode: String) -> PlaybackState {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let mode = match mode.as_str() {
-        "shuffle" | "single" | "sentence" | "list" => mode.as_str(),
-        _ => "list",
+) -> Result<PlaybackState, String> {
+    let (settings, media_dir, snap) = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let clamped = speed.clamp(0.5, 2.0);
+        st.audio.set_speed(clamped);
+        st.settings.playback_speed = clamped;
+        (
+            st.settings.clone(),
+            st.media_dir.clone(),
+            st.snapshot(is_lyrics_visible(&app)),
+        )
     };
-    st.change_loop_mode(mode);
-    let snap = st.snapshot(is_lyrics_visible(&app));
+    settings.save(&media_dir);
     let _ = app.emit("state-changed", snap.clone());
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]
-fn toggle_loop_sentence(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> PlaybackState {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let mode = if st.is_loop_sentence { "list" } else { "sentence" };
-    st.change_loop_mode(mode);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    let _ = app.emit("state-changed", snap.clone());
-    snap
+async fn set_volume(state: State<'_, Mutex<AppState>>, vol: u32) -> Result<(), String> {
+    let to_save = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let v = vol.min(100);
+        st.audio.set_volume(v);
+        if st.settings.volume != v {
+            st.settings.volume = v;
+            Some((st.settings.clone(), st.media_dir.clone()))
+        } else {
+            None
+        }
+    };
+    if let Some((settings, media_dir)) = to_save {
+        settings.save(&media_dir);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn lookup_word(
+async fn set_loop_mode(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
+    mode: String,
+) -> Result<PlaybackState, String> {
+    let snap = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = match mode.as_str() {
+            "shuffle" | "single" | "sentence" | "list" => mode.as_str(),
+            _ => "list",
+        };
+        st.change_loop_mode(mode);
+        st.snapshot(is_lyrics_visible(&app))
+    };
+    let _ = app.emit("state-changed", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn toggle_loop_sentence(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<PlaybackState, String> {
+    let snap = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = if st.is_loop_sentence { "list" } else { "sentence" };
+        st.change_loop_mode(mode);
+        st.snapshot(is_lyrics_visible(&app))
+    };
+    let _ = app.emit("state-changed", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn lookup_word(
+    app: tauri::AppHandle,
     word: String,
     lemma: String,
     song_title: String,
@@ -1064,71 +1607,101 @@ fn lookup_word(
     tok_kind: String,
     grammar_focus: String,
 ) -> ContextLookupResult {
-    let local_entry = {
-        let mut st = state.lock().unwrap();
-        let media_dir = st.media_dir.clone();
-        if let Some(entry) = st.dict.get_local(&word, &lemma) {
-            let changed = st.log.record_hover(
-                &media_dir,
-                &word,
-                &lemma,
-                &entry.zh_explain,
-                &entry.phonetic,
-                &song_title,
-            );
-            if changed { let _ = app.emit("lyrics-profile-updated", ()); }
-            Some(entry)
-        } else {
-            None
-        }
-    };
-
-    let entry = if let Some(e) = local_entry {
-        e
-    } else {
-        let (tx, rx) = mpsc::channel();
-        {
-            let st = state.lock().unwrap();
-            st.dict.spawn_lookup(word.clone(), lemma.clone(), tx);
-        }
-        if let Ok((key, e)) = rx.recv() {
-            let mut st = state.lock().unwrap();
+    let word_bg = word.clone();
+    let lemma_bg = lemma.clone();
+    let line_text_bg = line_text.clone();
+    let line_tokens_bg = line_tokens.clone();
+    let tok_kind_bg = tok_kind.clone();
+    let grammar_focus_bg = grammar_focus.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let local_entry = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             let media_dir = st.media_dir.clone();
-            st.dict.insert_and_save(key, e.clone());
-            let changed = st.log.record_hover(
-                &media_dir,
-                &word,
-                &lemma,
-                &e.zh_explain,
-                &e.phonetic,
-                &song_title,
-            );
-            if changed { let _ = app.emit("lyrics-profile-updated", ()); }
+            if let Some(entry) = st.dict.get_local(&word_bg, &lemma_bg) {
+                let changed = st.log.record_hover(
+                    &media_dir,
+                    &word_bg,
+                    &lemma_bg,
+                    &entry.zh_explain,
+                    &entry.phonetic,
+                    &song_title,
+                );
+                if changed {
+                    let _ = app.emit("lyrics-profile-updated", ());
+                }
+                Some(entry)
+            } else {
+                None
+            }
+        };
+
+        let entry = if let Some(e) = local_entry {
             e
         } else {
-            DictEntry {
+            let (tx, rx) = mpsc::channel();
+            {
+                let st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.dict.spawn_lookup(word_bg.clone(), lemma_bg.clone(), tx);
+            }
+            if let Ok((key, e)) = rx.recv_timeout(std::time::Duration::from_secs(4)) {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                let media_dir = st.media_dir.clone();
+                st.dict.insert_and_save(key, e.clone());
+                let changed = st.log.record_hover(
+                    &media_dir,
+                    &word_bg,
+                    &lemma_bg,
+                    &e.zh_explain,
+                    &e.phonetic,
+                    &song_title,
+                );
+                if changed {
+                    let _ = app.emit("lyrics-profile-updated", ());
+                }
+                e
+            } else {
+                DictEntry {
+                    zh_explain: "暂无释义".into(),
+                    ..Default::default()
+                }
+            }
+        };
+
+        analyze_hover_context(
+            &word_bg,
+            &lemma_bg,
+            &entry,
+            &line_text_bg,
+            &line_tokens_bg,
+            token_idx,
+            &tok_kind_bg,
+            &grammar_focus_bg,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        analyze_hover_context(
+            &word,
+            &lemma,
+            &DictEntry {
                 zh_explain: "暂无释义".into(),
                 ..Default::default()
-            }
-        }
-    };
-
-    analyze_hover_context(
-        &word,
-        &lemma,
-        &entry,
-        &line_text,
-        &line_tokens,
-        token_idx,
-        &tok_kind,
-        &grammar_focus,
-    )
+            },
+            &line_text,
+            &line_tokens,
+            token_idx,
+            &tok_kind,
+            &grammar_focus,
+        )
+    })
 }
 
 #[tauri::command]
 async fn singo_capability(app: tauri::AppHandle, retry: bool) -> String {
     tauri::async_runtime::spawn_blocking(move || {
         let mode = app.state::<Mutex<AppState>>().lock().unwrap_or_else(|e| e.into_inner()).settings.ai_mode.clone();
+        let _ai_guard = InteractiveAiGuard::acquire();
         let worker = app.state::<Mutex<AiWorkerState>>();
         let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
         if retry {
@@ -1166,6 +1739,7 @@ async fn explain_current_lyric(app: tauri::AppHandle, song_id: String, line_idx:
             };
             return BotReply::text(format!("{local}\n\n{hint}"));
         }
+        let _ai_guard = InteractiveAiGuard::acquire();
         let worker = app.state::<Mutex<AiWorkerState>>();
         let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
         if !matches!(worker.capability(&mode), "guided" | "conversation") {
@@ -1197,8 +1771,8 @@ async fn search_songs(app: tauri::AppHandle, query: String) -> BotReply {
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, Mutex<AppState>>) -> AppSettings {
-    state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone()
+async fn get_settings(state: State<'_, Mutex<AppState>>) -> Result<AppSettings, String> {
+    Ok(state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone())
 }
 
 fn apply_windows_autostart(enabled: bool) {
@@ -1220,10 +1794,8 @@ fn apply_windows_autostart(enabled: bool) {
 }
 
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
-    ai: State<'_, Mutex<AiWorkerState>>,
     ai_mode: String,
     quiz_enabled: bool,
     study_level: Option<String>,
@@ -1239,87 +1811,107 @@ fn save_settings(
     api_key: Option<String>,
     auto_launch: Option<bool>,
 ) -> AppSettings {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let changed = matches!(ai_mode.as_str(), "off" | "advanced" | "api") && st.settings.ai_mode != ai_mode;
-    if changed {
-        st.settings.ai_mode = ai_mode;
-        st.pending_chat_import.clear();
-    }
-    st.settings.quiz_enabled = quiz_enabled;
-    let mut level_changed = false;
-    if let Some(level) = study_level.filter(|level| level.is_empty() || level_rank(level).is_some()) {
-        let level = level.to_ascii_uppercase();
-        level_changed = st.settings.study_level != level;
-        st.settings.study_level = level;
-    }
-    if let Some(band) = study_ielts.filter(|band| band.is_empty() || valid_ielts(band)) {
-        st.settings.study_ielts = band;
-    }
-    if let Some(style) = study_style.filter(|style| matches!(style.as_str(), "" | "pop" | "folk" | "rock" | "chill")) {
-        st.settings.study_style = style;
-    }
-    if let Some(profile) = user_profile {
-        st.settings.user_profile = profile.trim().chars().take(800).collect();
-    }
-    if let Some(auto_trans) = auto_translate_on_startup {
-        st.settings.auto_translate_on_startup = auto_trans;
-    }
-    if let Some(u) = api_base_url {
-        st.settings.api_base_url = u.trim().to_string();
-    }
-    if let Some(m) = api_model {
-        st.settings.api_model = m.trim().to_string();
-    }
-    if let Some(k) = api_key {
-        st.settings.api_key = k.trim().to_string();
-    }
-    if let Some(al) = auto_launch {
-        if st.settings.auto_launch != al {
-            st.settings.auto_launch = al;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let (saved, media_dir, changed, font_changed, level_changed, autostart_change) = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = matches!(ai_mode.as_str(), "off" | "api") && st.settings.ai_mode != ai_mode;
+            if changed {
+                st.settings.ai_mode = ai_mode;
+                st.pending_chat_import.clear();
+            }
+            st.settings.quiz_enabled = quiz_enabled;
+            let mut level_changed = false;
+            if let Some(level) = study_level.filter(|level| level.is_empty() || level_rank(level).is_some()) {
+                let level = level.to_ascii_uppercase();
+                level_changed = st.settings.study_level != level;
+                st.settings.study_level = level;
+            }
+            if let Some(band) = study_ielts.filter(|band| band.is_empty() || valid_ielts(band)) {
+                st.settings.study_ielts = band;
+            }
+            if let Some(style) = study_style.filter(|style| matches!(style.as_str(), "" | "pop" | "folk" | "rock" | "chill")) {
+                st.settings.study_style = style;
+            }
+            if let Some(profile) = user_profile {
+                st.settings.user_profile = profile.trim().chars().take(800).collect();
+            }
+            if let Some(auto_trans) = auto_translate_on_startup {
+                st.settings.auto_translate_on_startup = auto_trans;
+            }
+            if let Some(u) = api_base_url {
+                st.settings.api_base_url = u.trim().to_string();
+            }
+            if let Some(m) = api_model {
+                st.settings.api_model = m.trim().to_string();
+            }
+            if let Some(k) = api_key {
+                st.settings.api_key = k.trim().to_string();
+            }
+            let mut autostart_change = None;
+            if let Some(al) = auto_launch {
+                if st.settings.auto_launch != al {
+                    st.settings.auto_launch = al;
+                    autostart_change = Some(al);
+                }
+            }
+            let mut font_changed = false;
+            if let Some(sz) = dock_font_size {
+                let clamped = sz.clamp(11, 22);
+                if st.settings.dock_font_size != clamped {
+                    st.settings.dock_font_size = clamped;
+                    font_changed = true;
+                }
+            }
+            if let Some(sz) = card_font_size {
+                let clamped = sz.clamp(11, 22);
+                if st.settings.card_font_size != clamped {
+                    st.settings.card_font_size = clamped;
+                    font_changed = true;
+                }
+            }
+            if let Some(sz) = tip_font_size {
+                let clamped = sz.clamp(11, 22);
+                if st.settings.tip_font_size != clamped {
+                    st.settings.tip_font_size = clamped;
+                    font_changed = true;
+                }
+            }
+            (
+                st.settings.clone(),
+                st.media_dir.clone(),
+                changed,
+                font_changed,
+                level_changed,
+                autostart_change,
+            )
+        };
+        saved.save(&media_dir);
+        if let Some(al) = autostart_change {
             apply_windows_autostart(al);
         }
-    }
-    let mut font_changed = false;
-    if let Some(sz) = dock_font_size {
-        let clamped = sz.clamp(11, 22);
-        if st.settings.dock_font_size != clamped {
-            st.settings.dock_font_size = clamped;
-            font_changed = true;
+        {
+            let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+            aist.set_api_config(&saved.api_base_url, &saved.api_model, &saved.api_key);
+            if changed {
+                aist.select(&saved.ai_mode);
+            }
         }
-    }
-    if let Some(sz) = card_font_size {
-        let clamped = sz.clamp(11, 22);
-        if st.settings.card_font_size != clamped {
-            st.settings.card_font_size = clamped;
-            font_changed = true;
+        if font_changed {
+            let _ = app.emit("font-size-updated", saved.clone());
         }
-    }
-    if let Some(sz) = tip_font_size {
-        let clamped = sz.clamp(11, 22);
-        if st.settings.tip_font_size != clamped {
-            st.settings.tip_font_size = clamped;
-            font_changed = true;
+        if level_changed {
+            let _ = app.emit("lyrics-profile-updated", ());
         }
-    }
-    st.settings.save(&st.media_dir);
-    let saved = st.settings.clone();
-    drop(st);
-    {
-        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
-        aist.set_api_config(&saved.api_base_url, &saved.api_model, &saved.api_key);
-        if changed {
-            aist.select(&saved.ai_mode);
-        }
-    }
-    if font_changed {
-        let _ = app.emit("font-size-updated", saved.clone());
-    }
-    if level_changed { let _ = app.emit("lyrics-profile-updated", ()); }
-    saved
+        saved
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-fn save_placement_level(
+async fn save_placement_level(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     level: String,
@@ -1327,66 +1919,187 @@ fn save_placement_level(
     if level_rank(&level).is_none() {
         return Err("Invalid placement level".into());
     }
-    let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
-    let mut settings = st.settings.clone();
-    settings.study_level = level.to_ascii_uppercase();
-    settings.try_save(&st.media_dir)?;
-    st.settings = settings;
-    drop(st);
+    let (settings, media_dir) = {
+        let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut settings = st.settings.clone();
+        settings.study_level = level.to_ascii_uppercase();
+        st.settings = settings.clone();
+        (settings, st.media_dir.clone())
+    };
+    settings.try_save(&media_dir)?;
     let _ = app.emit("lyrics-profile-updated", ());
     Ok(())
 }
 
 #[tauri::command]
-fn get_level_advice(state: State<'_, Mutex<AppState>>) -> serde_json::Value {
+async fn get_level_advice(state: State<'_, Mutex<AppState>>) -> Result<serde_json::Value, String> {
     let st = state.lock().unwrap_or_else(|e| e.into_inner());
-    serde_json::json!({
+    Ok(serde_json::json!({
         "ielts": ielts_advice(&st.settings.study_ielts),
         "practice": practice_advice(&st.settings.study_level, &st.log, &st.dict),
-    })
+    }))
 }
 
 #[tauri::command]
-fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Option<QuizQuestion> {
+async fn get_quiz_question(state: State<'_, Mutex<AppState>>) -> Result<Option<QuizQuestion>, String> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     if !st.settings.quiz_enabled || st.settings.lyric_dock.is_some() {
-        return None;
+        return Ok(None);
     }
-    st.quiz_question()
+    Ok(st.quiz_question())
 }
 
 #[tauri::command]
-fn show_quiz_window(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> bool {
-    let st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let may_show = st.settings.lyric_dock.is_none() && st.active_quiz.is_some();
-    drop(st);
-    may_show && app.get_webview_window("lyrics").is_some_and(|window| window.show().is_ok())
-}
-
-#[tauri::command]
-fn answer_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, choice: usize) {
+async fn trigger_manual_quiz(state: State<'_, Mutex<AppState>>) -> Result<Option<QuizQuestion>, String> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(q) = st.active_quiz.take() else { return };
-    if choice < q.options.len() {
+    st.active_quiz = generate_quiz_with_songs(
+        &st.log,
+        &st.dict,
+        &st.songs,
+        &st.media_dir,
+        &st.settings.lyric_offsets_ms,
+        st.quiz_turn,
+    );
+    if st.active_quiz.is_some() {
+        st.quiz_turn = st.quiz_turn.wrapping_add(1);
+    }
+    Ok(st.active_quiz.clone())
+}
+
+#[tauri::command]
+async fn play_quiz_snippet(
+    app: tauri::AppHandle,
+    song_idx: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<bool, String> {
+    let app_for_task = app.clone();
+    let (ok, stop_ms, dur_wait_ms, snap) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_task.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if song_idx >= st.songs.len() || st.songs[song_idx].mp3_path(&st.media_dir).is_none() {
+            return (false, 0, 0, None);
+        }
+        let was_pending = st.pending_quiz_resume;
+        if st.current_idx != Some(song_idx) {
+            st.load_song_inner(song_idx, false);
+        }
+        st.pending_quiz_resume = was_pending;
+        let clamped_stop = end_ms.max(start_ms + 1800);
+        st.snippet_stop_at_ms = Some(clamped_stop);
+        st.audio.play(Some(start_ms));
+        let wait_ms = ((clamped_stop.saturating_sub(start_ms)) as f64 / f64::from(st.audio.speed.max(0.5))).round() as u64;
+        (true, clamped_stop, wait_ms.clamp(1200, 12_000), Some(st.snapshot(is_lyrics_visible(&app_for_task))))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(s) = snap {
+        let _ = app.emit("state-changed", s);
+        let app_bg = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(dur_wait_ms + 120));
+            let state = app_bg.state::<Mutex<AppState>>();
+            let paused_snap = {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.snippet_stop_at_ms == Some(stop_ms) {
+                    st.snippet_stop_at_ms = None;
+                    st.audio.pause();
+                    Some(st.snapshot(is_lyrics_visible(&app_bg)))
+                } else {
+                    None
+                }
+            };
+            if let Some(s) = paused_snap {
+                let _ = app_bg.emit("state-changed", s);
+            }
+        });
+    }
+    Ok(ok)
+}
+
+#[tauri::command]
+async fn complete_match_quiz(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    results: Vec<(String, bool)>,
+) -> Result<(), String> {
+    let updated = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.active_quiz = None;
         let media = st.media_dir.clone();
-        if st.log.record_quiz(&media, &q.lemma, choice == q.correct_idx) {
-            let _ = app.emit("lyrics-profile-updated", ());
+        let mut changed = false;
+        for (lemma, correct) in results {
+            if st.log.record_quiz(&media, &lemma, correct) {
+                changed = true;
+            }
         }
+        changed
+    };
+    if updated {
+        let _ = app.emit("lyrics-profile-updated", ());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn show_quiz_window(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) -> Result<bool, String> {
+    let may_show = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.settings.lyric_dock.is_none() && st.active_quiz.is_some()
+    };
+    let shown = may_show && app.get_webview_window("lyrics").is_some_and(|window| window.show().is_ok());
+    if shown {
+        set_lyrics_visible_flag(true);
+    }
+    Ok(shown)
+}
+
+#[tauri::command]
+async fn answer_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, choice: usize) -> Result<(), String> {
+    let updated = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(q) = st.active_quiz.take() else { return Ok(()) };
+        if choice < q.options.len() {
+            let media = st.media_dir.clone();
+            st.log.record_quiz(&media, &q.lemma, choice == q.correct_idx)
+        } else {
+            false
+        }
+    };
+    if updated {
+        let _ = app.emit("lyrics-profile-updated", ());
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_quiz_sync(app: &tauri::AppHandle, resume_play: bool) {
+    let snap = {
+        let state = app.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.active_quiz = None;
+        if st.pending_quiz_resume {
+            st.pending_quiz_resume = false;
+            if resume_play && !st.audio.is_playing {
+                st.audio.play(None);
+            }
+            Some(st.snapshot(is_lyrics_visible(app)))
+        } else {
+            None
+        }
+    };
+    if let Some(s) = snap {
+        let _ = app.emit("state-changed", s);
     }
 }
 
 #[tauri::command]
-fn finish_quiz(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, resume_play: bool) {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    st.active_quiz = None;
-    if st.pending_quiz_resume {
-        st.pending_quiz_resume = false;
-        if resume_play && !st.audio.is_playing {
-            st.audio.play(None);
-        }
-        let snap = st.snapshot(is_lyrics_visible(&app));
-        let _ = app.emit("state-changed", snap);
-    }
+async fn finish_quiz(app: tauri::AppHandle, resume_play: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        finish_quiz_sync(&app, resume_play);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Serialize)]
@@ -1396,30 +2109,56 @@ struct OnboardReply {
 }
 
 #[tauri::command]
-fn onboard_recommend(
+async fn onboard_recommend(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     level: String,
     style: String,
-) -> OnboardReply {
-    let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
-    st.settings.study_level = if level_rank(&level).is_some() { level.to_ascii_uppercase() } else { String::new() };
-    st.settings.study_style = match style.as_str() {
-        "folk" | "rock" | "chill" => style, _ => "pop".into(),
+) -> Result<OnboardReply, String> {
+    let (settings, media_dir, result) = {
+        let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
+        st.settings.study_level = if level_rank(&level).is_some() { level.to_ascii_uppercase() } else { String::new() };
+        st.settings.study_style = match style.as_str() {
+            "folk" | "rock" | "chill" => style, _ => "pop".into(),
+        };
+        let request = if st.settings.study_level.is_empty() { "推荐 A2" } else { "推荐" };
+        let res = recommend_for_chat(&st.songs, &st.log, &st.settings, request);
+        (st.settings.clone(), st.media_dir.clone(), res)
     };
-    st.settings.save(&st.media_dir);
-    let request = if st.settings.study_level.is_empty() { "推荐 A2" } else { "推荐" };
-    let result = recommend_for_chat(&st.songs, &st.log, &st.settings, request);
+    settings.save(&media_dir);
     let _ = app.emit("lyrics-profile-updated", ());
-    OnboardReply { message: result.reply, suggested_queries: result.suggested_queries }
+    Ok(OnboardReply { message: result.reply, suggested_queries: result.suggested_queries })
+}
+
+fn graceful_shutdown(app: &tauri::AppHandle) {
+    lyric_dock::release();
+    window_preferences::save_bounds(app);
+    for slot in [&ACTIVE_CLI_PID, &ACTIVE_ALIGN_PID] {
+        let pid = slot.swap(0, Ordering::SeqCst);
+        if pid != 0 {
+            kill_process_tree(pid);
+        }
+    }
+    if let Some(ai_m) = app.try_state::<Mutex<AiWorkerState>>() {
+        if let Ok(mut ai) = ai_m.try_lock() {
+            ai.stop();
+        }
+    }
+    if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
+        if let Ok(mut st) = st_m.try_lock() {
+            st.audio.close();
+        }
+    }
+    app.exit(0);
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::process::exit(0);
+    });
 }
 
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>) {
-    lyric_dock::release();
-    window_preferences::save_bounds(&app);
-    state.lock().unwrap().audio.close();
-    app.exit(0);
+fn quit_app(app: tauri::AppHandle) {
+    graceful_shutdown(&app);
 }
 
 #[tauri::command]
@@ -1432,6 +2171,7 @@ fn hide_current_window(app: tauri::AppHandle, window: tauri::Window) {
     window_preferences::set_visible(&app, window.label(), false);
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 fn set_bot_layout(app: tauri::AppHandle, bar: bool, expanded: bool) {
     if let Some(bot_win) = app.get_webview_window("bot") {
@@ -1489,12 +2229,14 @@ fn open_card_near_dock(
                     lyric_dock::Edge::Bottom => dpos.y - ch - 8,
                     lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 8,
                 };
+                let cy = clamp_to_window_monitor_y(&dock_win, ty, ch, 8);
                 let _ = card.set_position(tauri::Position::Physical(
-                    tauri::PhysicalPosition::new(tx, ty.max(8)),
+                    tauri::PhysicalPosition::new(tx, cy),
                 ));
             }
         }
         let _ = card.show();
+        set_lyrics_visible_flag(true);
         let _ = card.set_focus();
     } else {
         window_preferences::set_visible(app, "lyrics", true);
@@ -1528,37 +2270,46 @@ fn ai_cache_path(base_dir: &Path) -> PathBuf {
     base_dir.join("backend").join("data").join("ai_context_cache.json")
 }
 
-fn read_ai_cache(base_dir: &Path, key: &str) -> Option<String> {
-    let raw = std::fs::read_to_string(ai_cache_path(base_dir)).ok()?;
-    let map: std::collections::HashMap<String, String> = serde_json::from_str(&raw).ok()?;
-    map.get(key).cloned()
+fn ai_cache_mem(base_dir: &Path) -> &'static Mutex<std::collections::HashMap<String, String>> {
+    AI_CACHE_MEM.get_or_init(|| {
+        let map = std::fs::read_to_string(ai_cache_path(base_dir))
+            .ok()
+            .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, String>>(&s).ok())
+            .unwrap_or_default();
+        Mutex::new(map)
+    })
 }
 
-fn write_ai_cache(base_dir: &Path, key: String, val: String) {
-    let p = ai_cache_path(base_dir);
-    let mut map: std::collections::HashMap<String, String> = std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    map.insert(key, val);
-    if let Ok(json) = serde_json::to_string_pretty(&map) {
-        let _ = std::fs::write(p, json);
+fn persist_ai_cache(base_dir: &Path, map: &std::collections::HashMap<String, String>) {
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let p = ai_cache_path(base_dir);
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+            let _ = std::fs::write(&p, &json);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
+fn read_ai_cache(base_dir: &Path, key: &str) -> Option<String> {
+    let guard = ai_cache_mem(base_dir).lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(key).cloned()
+}
+
+fn write_ai_cache(base_dir: &Path, key: String, val: String) {
+    let mut guard = ai_cache_mem(base_dir).lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(key, val);
+    persist_ai_cache(base_dir, &guard);
+}
+
 fn clear_song_ai_cache(base_dir: &Path, song_id: &str) {
-    let p = ai_cache_path(base_dir);
-    let Ok(raw) = std::fs::read_to_string(&p) else {
-        return;
-    };
-    let Ok(mut map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&raw) else {
-        return;
-    };
+    let mut guard = ai_cache_mem(base_dir).lock().unwrap_or_else(|e| e.into_inner());
     let sent_prefix = format!("sent|{}|", song_id);
     let meta_key = format!("meta|{}|tag", song_id);
-    map.retain(|k, _| !k.starts_with(&sent_prefix) && k != &meta_key);
-    if let Ok(json) = serde_json::to_string_pretty(&map) {
-        let _ = std::fs::write(p, json);
+    let before = guard.len();
+    guard.retain(|k, _| !k.starts_with(&sent_prefix) && k != &meta_key);
+    if guard.len() != before {
+        persist_ai_cache(base_dir, &guard);
     }
 }
 
@@ -1575,46 +2326,68 @@ struct SongLibraryItem {
 }
 
 #[tauri::command]
-fn get_library_overview(state: State<'_, Mutex<AppState>>) -> Vec<SongLibraryItem> {
-    let st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let cache_map: std::collections::HashMap<String, String> = std::fs::read_to_string(ai_cache_path(&st.base_dir))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    st.songs
-        .iter()
-        .enumerate()
-        .map(|(idx, song)| {
-            let prefix = format!("sent|{}|", song.id);
-            let translated_count = cache_map.keys().filter(|k| k.starts_with(&prefix)).count();
-            let line_count = song
-                .analysis
-                .lines
+async fn get_library_overview(app: tauri::AppHandle) -> Vec<SongLibraryItem> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let (base_dir, song_rows): (PathBuf, Vec<(usize, String, String, String, String, usize)>) = {
+            let st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let rows = st
+                .songs
                 .iter()
-                .filter(|l| !l.raw_text.trim().is_empty())
-                .count();
-            let trans_tag = cache_map
-                .get(&format!("meta|{}|tag", song.id))
-                .cloned()
-                .unwrap_or_else(|| {
-                    if translated_count > 0 {
-                        "已缓存".to_string()
-                    } else {
-                        "未预译".to_string()
-                    }
-                });
-            SongLibraryItem {
-                idx,
-                id: song.id.clone(),
-                title: song.title.clone(),
-                artist: song.artist.clone(),
-                level: song.analysis.vocabulary.level.unwrap_or("综合").to_string(),
-                line_count,
-                translated_count,
-                trans_tag,
-            }
-        })
-        .collect()
+                .enumerate()
+                .map(|(idx, song)| {
+                    let line_count = song
+                        .analysis
+                        .lines
+                        .iter()
+                        .filter(|l| !l.raw_text.trim().is_empty())
+                        .count();
+                    (
+                        idx,
+                        song.id.clone(),
+                        song.title.clone(),
+                        song.artist.clone(),
+                        song.analysis.vocabulary.level.unwrap_or("综合").to_string(),
+                        line_count,
+                    )
+                })
+                .collect();
+            (st.base_dir.clone(), rows)
+        };
+        let cache_map = ai_cache_mem(&base_dir)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        song_rows
+            .into_iter()
+            .map(|(idx, id, title, artist, level, line_count)| {
+                let prefix = format!("sent|{}|", id);
+                let translated_count = cache_map.keys().filter(|k| k.starts_with(&prefix)).count();
+                let trans_tag = cache_map
+                    .get(&format!("meta|{}|tag", id))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if translated_count > 0 {
+                            "已缓存".to_string()
+                        } else {
+                            "未预译".to_string()
+                        }
+                    });
+                SongLibraryItem {
+                    idx,
+                    id,
+                    title,
+                    artist,
+                    level,
+                    line_count,
+                    translated_count,
+                    trans_tag,
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1637,7 +2410,7 @@ fn retranslate_song(
         )
     };
     if ai_mode == "off" {
-        return "请先在「⚙ 设置」开启「本地 4B」或「API 歌词讲解」，再执行整句预译。".to_string();
+        return "请先在「⚙ 设置」开启「在线大模型 API」，再执行整句预译。".to_string();
     }
     if force {
         clear_song_ai_cache(&base_dir, &song_id);
@@ -1659,7 +2432,7 @@ fn retranslate_all_songs(
         (st.base_dir.clone(), ids, st.settings.ai_mode.clone())
     };
     if ai_mode == "off" {
-        return "请先在「⚙ 设置」开启「本地 4B」或「API 歌词讲解」，再一键更新全部翻译。".to_string();
+        return "请先在「⚙ 设置」开启「在线大模型 API」，再一键更新全部翻译。".to_string();
     }
     if song_ids.is_empty() {
         return "曲库暂无歌曲。".to_string();
@@ -1681,13 +2454,11 @@ fn retranslate_all_songs(
     format!("已开始用「{}」按顺序翻译全部 {} 首歌到底，完成后会自动保存复用。", ai_mode_label(&ai_mode), count)
 }
 
-#[tauri::command]
-fn delete_song(
-    app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
+fn delete_song_inner(
+    app: &tauri::AppHandle,
+    st: &mut AppState,
     song_idx: usize,
-) -> Result<String, String> {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+) -> Result<(String, PlaybackState), String> {
     let Some(target) = st.songs.get(song_idx).cloned() else {
         return Err("未找到该歌曲".to_string());
     };
@@ -1713,12 +2484,28 @@ fn delete_song(
     let current_id = st.current_idx.and_then(|i| st.songs.get(i)).map(|s| s.id.clone());
     st.songs = load_songs(&st.media_dir, &st.dict.oxford);
     st.current_idx = current_id.and_then(|id| st.songs.iter().position(|s| s.id == id));
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
-    let _ = app.emit("songs-updated", ());
-    let _ = app.emit("library-updated", ());
-    let _ = app.emit("state-changed", snap);
-    Ok(format!("已从曲库删除《{}》", target.title))
+    let snap = st.snapshot(is_lyrics_visible(app));
+    Ok((format!("已从曲库删除《{}》", target.title), snap))
+}
+
+#[tauri::command]
+async fn delete_song(
+    app: tauri::AppHandle,
+    song_idx: usize,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<AppState>>();
+        let (msg, snap) = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            delete_song_inner(&app, &mut st, song_idx)?
+        };
+        let _ = app.emit("songs-updated", ());
+        let _ = app.emit("library-updated", ());
+        let _ = app.emit("state-changed", snap);
+        Ok(msg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1746,6 +2533,7 @@ async fn lookup_word_ai(
             "word": word,
             "line": line_text,
         });
+        let _ai_guard = InteractiveAiGuard::acquire();
         let mut st = ai.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(resp) = st.call_json(&req) {
             if let Some(ctx_txt) = resp.get("context").and_then(|v| v.as_str()) {
@@ -1808,6 +2596,7 @@ async fn explain_line_with_context(app: tauri::AppHandle, line_idx: Option<usize
                 "next": next_l,
                 "profile": profile,
             });
+            let _ai_guard = InteractiveAiGuard::acquire();
             let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(resp) = aist.call_json(&req) {
                 if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()) {
@@ -1860,7 +2649,8 @@ fn show_dock_tip(
                 lyric_dock::Edge::Bottom => dpos.y - tsz.height as i32 - 6,
                 lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 6,
             };
-            let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(tx, ty.max(4))));
+            let cy = clamp_to_window_monitor_y(&dock_win, ty, tsz.height as i32, 4);
+            let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(tx, cy)));
         }
     }
     DOCK_TIP_VISIBLE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1871,23 +2661,33 @@ fn show_dock_tip(
 }
 
 #[tauri::command]
-fn set_dock_tip_hovered(app: tauri::AppHandle, state: State<'_, Mutex<AppState>>, hovered: bool) {
+async fn set_dock_tip_hovered(
+    app: tauri::AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    hovered: bool,
+) -> Result<(), String> {
     DOCK_TIP_HOVERED.store(hovered, std::sync::atomic::Ordering::SeqCst);
     if !hovered {
         DOCK_TIP_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(tip) = app.get_webview_window("dock-tip") {
             let _ = tip.hide();
         }
-        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.paused_by_hover {
-            st.paused_by_hover = false;
-            st.audio.resume();
-            let snap = st.snapshot(is_lyrics_visible(&app));
-            drop(st);
+        let snap_opt = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.paused_by_hover {
+                st.paused_by_hover = false;
+                st.audio.resume();
+                Some(st.snapshot(is_lyrics_visible(&app)))
+            } else {
+                None
+            }
+        };
+        if let Some(snap) = snap_opt {
             let _ = app.emit("state-changed", snap);
         }
         let _ = app.emit("dock-tip-closed", ());
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1926,9 +2726,10 @@ fn resize_dock_tip(app: tauri::AppHandle, height: f64) {
                 lyric_dock::Edge::Bottom => dpos.y - tsz.height as i32 - 6,
                 lyric_dock::Edge::Top => dpos.y + dsz.height as i32 + 6,
             };
+            let cy = clamp_to_window_monitor_y(&dock_win, ty, tsz.height as i32, 4);
             let _ = tip.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
                 tpos.x,
-                ty.max(4),
+                cy,
             )));
         }
     }
@@ -1986,7 +2787,7 @@ fn run_ingest_helper(
         }
         st.base_dir.clone()
     };
-    let response = match call_song_cli(&base_dir, &["--no-ai", query]) {
+    let response = match call_song_cli(&base_dir, &["--no-ai", "--require-audio", query]) {
         Ok(value) => value,
         Err(message) => return BotReply::text(message),
     };
@@ -2010,7 +2811,6 @@ fn run_ingest_helper(
     let audio = song_has_audio(&st.songs[index], &st.media_dir);
     let snap = st.snapshot(is_lyrics_visible(app));
     drop(st);
-    spawn_song_precache(app.clone(), index);
     let _ = app.emit("songs-updated", ());
     let _ = app.emit("library-updated", ());
     let _ = app.emit("state-changed", snap);
@@ -2191,7 +2991,7 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
         ));
     }
 
-    if low.contains("profile") || norm.contains("学习档案") || norm.contains("我的水平") || norm.contains("英语水平") || norm.contains("了解我") {
+    if st.settings.ai_mode == "off" && (low.contains("profile") || norm.contains("学习档案") || norm.contains("我的水平") || norm.contains("英语水平") || norm.contains("了解我")) {
         let summary = build_user_profile_summary(&st.settings, &st.log, &st.songs);
         return Some(BotReply::with_actions(
             format!("我已经读取到你设置好的学习档案：\n{}", summary),
@@ -2216,7 +3016,7 @@ fn handle_flexible_script_intent(app: &tauri::AppHandle, st: &mut AppState, trim
         ));
     }
 
-    if norm.contains("造句") || norm == "练句" || norm == "考考我" {
+    if st.settings.ai_mode == "off" && (norm.contains("造句") || norm == "练句" || norm == "考考我") {
         let top = st.log.top_words(3);
         let cur_line = st
             .current_song()
@@ -2331,8 +3131,18 @@ fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings
     let level = options.level.as_deref().unwrap_or(&settings.study_level);
     let style = options.style.as_deref();
     let in_library = |artist: &str, title: &str| {
+        let target_full = track_text(artist, title).to_lowercase();
+        let target_title = title.trim().to_lowercase();
         songs.iter().any(|local| {
-            local.artist.eq_ignore_ascii_case(artist) && local.title.eq_ignore_ascii_case(title)
+            let lt = local.title.trim().to_lowercase();
+            let la = local.artist.trim().to_lowercase();
+            let stripped = lt
+                .split_once(" - ")
+                .map(|(_, t)| t.trim().to_string())
+                .unwrap_or_else(|| lt.clone());
+            (la.eq_ignore_ascii_case(artist) && (lt == target_title || stripped == target_title))
+                || lt == target_full
+                || stripped == target_title
         })
     };
     let in_history = |artist: &str, title: &str| {
@@ -2346,7 +3156,7 @@ fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings
             && !in_library(song.artist, song.title)
             && !in_history(song.artist, song.title)
     }).collect();
-    // Broaden gracefully: relax style first, then relax level, never dead-end unless catalog is exhausted
+    // Broaden gracefully: relax style first, then level/history, but NEVER recommend songs already in the library
     if picks.is_empty() {
         picks = singo::PICKS.iter().filter(|song| {
             (level.is_empty() || song.level.eq_ignore_ascii_case(level))
@@ -2360,22 +3170,19 @@ fn recommend_from_catalog(songs: &[Song], log: &StudyLog, settings: &AppSettings
             !in_library(song.artist, song.title) && !in_history(song.artist, song.title)
         }).collect();
     }
-    if picks.is_empty() && !options.fresh {
+    if picks.is_empty() {
         picks = singo::PICKS.iter().filter(|song| {
-            (level.is_empty() || song.level.eq_ignore_ascii_case(level))
-                && (!options.slow || song.slow)
-                && style.is_none_or(|style| song.style == style)
-                && !in_history(song.artist, song.title)
+            !in_library(song.artist, song.title)
         }).collect();
     }
     picks.sort_by_key(|song| {
         let plays = songs.iter().find(|local| {
             local.artist.eq_ignore_ascii_case(song.artist) && local.title.eq_ignore_ascii_case(song.title)
         }).and_then(|local| log.songs.get(&local.id)).map_or(0, |stat| stat.plays);
-        (in_library(song.artist, song.title), song.style != settings.study_style, plays)
+        (song.style != settings.study_style, plays)
     });
     if picks.is_empty() {
-        return BotReply::text("现有推荐资料里没有同时符合这些条件的歌曲。可以换一个难度或曲风再问。");
+        return BotReply::text("推荐曲目已全部在你的曲库中了！你可以直接用「搜 歌手 - 歌名」导入任何你想学的新歌。");
     }
     let count = options.count.unwrap_or(2).clamp(1, 5);
     let picks = &picks[..picks.len().min(count)];
@@ -2484,9 +3291,10 @@ fn call_song_cli(base_dir: &Path, args: &[&str]) -> Result<serde_json::Value, St
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(0x08000000)
+        .creation_flags(0x0800_4000) // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
         .spawn()
         .map_err(|_| "无法启动搜歌助手。请检查 Python 是否已安装。".to_owned())?;
+    assign_child_to_job(&child);
     let pid = child.id();
     ACTIVE_CLI_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
     let mut stdout_pipe = child.stdout.take();
@@ -2587,19 +3395,222 @@ fn select_tracks(candidates: &[String], selection: &[usize], all: bool) -> Optio
     Some(result)
 }
 
+fn find_song_idx_by_query(songs: &[Song], query: &str) -> Option<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    songs.iter().position(|s| {
+        let full = track_text(&s.artist, &s.title).to_lowercase();
+        s.title.to_lowercase() == q || full == q
+    }).or_else(|| {
+        songs.iter().position(|s| {
+            let full = track_text(&s.artist, &s.title).to_lowercase();
+            s.title.to_lowercase().contains(&q)
+                || s.artist.to_lowercase().contains(&q)
+                || full.contains(&q)
+        })
+    })
+}
+
+fn align_action_buttons(title: &str, has_plus: bool, has_audio: bool) -> Vec<SuggestedAction> {
+    if !has_audio {
+        return if has_plus {
+            vec![
+                SuggestedAction {
+                    label: "下载并补齐音频".to_string(),
+                    cmd: format!("给 {title} 下载音频"),
+                },
+                SuggestedAction {
+                    label: "补齐全部缺失音频".to_string(),
+                    cmd: "补齐全部缺失音频".to_string(),
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut actions = vec![SuggestedAction {
+        label: "整首重打时间轴".to_string(),
+        cmd: format!("给 {title} 整首重打时间轴"),
+    }];
+    if has_plus {
+        actions.insert(0, SuggestedAction {
+            label: "换一个歌词版本".to_string(),
+            cmd: format!("给 {title} 换一个歌词版本"),
+        });
+        actions.push(SuggestedAction {
+            label: "换一个音频版本".to_string(),
+            cmd: format!("给 {title} 换一个音频版本"),
+        });
+    }
+    actions
+}
+
+fn parse_deterministic_align_cmd(raw: &str) -> Option<(&'static str, Option<String>)> {
+    let norm = normalize_user_intent(raw);
+    match norm.as_str() {
+        "补齐全部缺失音频" | "检查并补齐缺失音频" | "补齐缺失音频" => {
+            return Some(("repair_all", None));
+        }
+        "整首重打时间轴" | "听整首歌重新打歌词时间轴" | "重新打歌词时间轴" => {
+            return Some(("retime", None));
+        }
+        "换一个歌词版本" | "换一个更匹配的歌词版本" | "换更匹配的歌词版本" => {
+            return Some(("replace_lyrics", None));
+        }
+        "换一个音频版本" | "换一个更匹配的音频版本" | "换更匹配的音频版本" | "重新下载音频" => {
+            return Some(("replace_audio", None));
+        }
+        "听音对齐" | "自动对齐歌词" | "检查歌词对齐" => {
+            return Some(("smart", None));
+        }
+        _ => {}
+    }
+    if let Some(rest) = norm.strip_prefix("给 ").or_else(|| norm.strip_prefix("给")) {
+        for (suffix, mode) in [
+            ("换一个歌词版本", "replace_lyrics"),
+            ("整首重打时间轴", "retime"),
+            ("换一个音频版本", "replace_audio"),
+            ("下载音频", "replace_audio"),
+            ("补齐音频", "replace_audio"),
+        ] {
+            if let Some(song_q) = rest.strip_suffix(suffix).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some((mode, Some(song_q.to_string())));
+            }
+        }
+    }
+    if let Some(rest) = norm.strip_prefix("检查 ").or_else(|| norm.strip_prefix("检查")) {
+        if let Some(song_q) = rest.strip_suffix("的歌词对齐").map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(("smart", Some(song_q.to_string())));
+        }
+    }
+    None
+}
+
+fn execute_align_for_target(
+    app: &tauri::AppHandle,
+    state: &State<'_, Mutex<AppState>>,
+    query: Option<&str>,
+    mode: &str,
+) -> BotReply {
+    if mode == "repair_all" {
+        return match run_repair_audio_sync(app, None, true) {
+            Ok(msg) => BotReply::text(msg),
+            Err(e) => BotReply::text(format!("音频检查与补齐未完成：{e}")),
+        };
+    }
+    let (base_dir, song_id, title, has_audio) = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let target_idx = match query.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => {
+                let Some(idx) = find_song_idx_by_query(&st.songs, q) else {
+                    return BotReply::text(format!("曲库里没找到《{q}》，请核对歌名或先搜歌入库。"));
+                };
+                idx
+            }
+            None => {
+                let Some(idx) = st.current_idx else {
+                    return BotReply::text("请先选择一首歌曲，或直接说明要校准的歌名。");
+                };
+                idx
+            }
+        };
+        if st.current_idx != Some(target_idx) {
+            let keep_playing = st.audio.is_playing;
+            st.load_song_inner(target_idx, keep_playing);
+            let snap = st.snapshot(is_lyrics_visible(app));
+            let _ = app.emit("state-changed", snap);
+        }
+        let s = &st.songs[target_idx];
+        let has_audio = song_has_audio(s, &st.media_dir);
+        (st.base_dir.clone(), s.id.clone(), s.title.clone(), has_audio)
+    };
+    let has_plus = has_plus_pack(&base_dir);
+    if !has_audio {
+        if matches!(mode, "replace_audio" | "download_audio") {
+            return match run_repair_audio_sync(app, Some(&song_id), false) {
+                Ok(msg) => {
+                    let now_has_audio = state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .songs
+                        .iter()
+                        .find(|s| s.id == song_id)
+                        .is_some_and(|s| s.mp3_path(&base_dir.join("media")).is_some());
+                    BotReply {
+                        suggested_actions: align_action_buttons(&title, has_plus, now_has_audio),
+                        ..BotReply::text(msg)
+                    }
+                }
+                Err(e) => BotReply {
+                    suggested_actions: align_action_buttons(&title, has_plus, false),
+                    ..BotReply::text(format!("音频下载未完成：{e}"))
+                },
+            };
+        }
+        let msg = if has_plus {
+            format!("《{title}》当前没有本地音频文件，无法对齐歌词。点击下方按钮可直接重新下载补齐。")
+        } else {
+            format!("《{title}》当前没有本地音频文件，无法对齐歌词。当前为开源纯净版，请前往「曲库 → 导入本地 MP3/LRC」补齐音频，或导入 Plus 加强包。")
+        };
+        return BotReply {
+            suggested_actions: align_action_buttons(&title, has_plus, false),
+            ..BotReply::text(msg)
+        };
+    }
+    match run_media_align_sync(app, &song_id, mode) {
+        Ok(msg) => BotReply {
+            suggested_actions: align_action_buttons(&title, has_plus, true),
+            ..BotReply::text(msg)
+        },
+        Err(e) => BotReply {
+            suggested_actions: align_action_buttons(&title, has_plus, true),
+            ..BotReply::text(format!("对齐未完成：{e}"))
+        },
+    }
+}
+
+fn unsupported_feature_reply(request_summary: &str, has_plus: bool) -> BotReply {
+    let summary = request_summary.trim();
+    if !has_plus && (summary.contains("搜歌") || summary.contains("下载") || summary.contains("音频") || summary.contains("歌词")) {
+        return BotReply::text(
+            "当前运行的是开源纯净版（未安装 Plus 加强包），不具备联网搜歌与下载音频的脚本。\n你可以前往「曲库」导入本地 MP3/WAV/M4A + LRC，或在「设置 → 扩展组件包」导入加强包后使用。",
+        );
+    }
+    BotReply::text(format!(
+        "SingLingo 目前不具备「{}」这个功能的脚本。\n我目前能真实执行的操作只有：英语单词/歌词讲解、生词小考、推荐未入库歌曲、播停切歌/倍速/循环控制、歌词偏移微调与 AI 听音时间轴对齐{}。",
+        if summary.is_empty() { "该项操作" } else { summary },
+        if has_plus { "、以及搜歌入库与缺失音频补齐" } else { "" }
+    ))
+}
+
 fn apply_chat_action(
+    app: &tauri::AppHandle,
     state: &State<'_, Mutex<AppState>>,
     action: Action,
     history: &[ChatTurn],
     candidates: &[String],
 ) -> BotReply {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    if st.settings.ai_mode != "advanced" {
+    if st.settings.ai_mode != "api" {
         return BotReply::text("对话模式已切换。请在当前模式继续。");
     }
     match action {
         Action::RecommendSongs(options) => recommend_from_catalog(&st.songs, &st.log, &st.settings, &options, history),
         Action::FindSong { query } => {
+            if let Some(idx) = find_song_idx_by_query(&st.songs, &query) {
+                let title = st.songs[idx].title.clone();
+                let artist = st.songs[idx].artist.clone();
+                return BotReply {
+                    suggested_actions: vec![
+                        SuggestedAction { label: "播放这首歌".into(), cmd: format!("播放 {title}") },
+                        SuggestedAction { label: "AI 听音检查对齐".into(), cmd: format!("检查 {title} 的歌词对齐") },
+                        SuggestedAction { label: "换一个歌词版本".into(), cmd: format!("给 {title} 换一个歌词版本") },
+                    ],
+                    ..BotReply::text(format!("《{title}》— {artist} 已在你的曲库中，无需重复入库。你想播放它还是校准它的歌词？"))
+                };
+            }
             let result = find_song_candidates(&st.songs, &query, false);
             if result.suggested_queries != [query.trim()] {
                 return result;
@@ -2611,6 +3622,176 @@ fn apply_chat_action(
         Action::FindSongByLyric { query } => find_song_candidates(&st.songs, &query, true),
         Action::Capabilities {} => BotReply::text(singo::CAPABILITIES),
         Action::StudyProgress {} => study_progress(&st.settings, &st.log),
+        Action::DeleteSong { query } => {
+            let target_idx = match query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                Some(q) => find_song_idx_by_query(&st.songs, q),
+                None => st.current_idx,
+            };
+            let Some(idx) = target_idx else {
+                return BotReply::text("曲库里没找到要删除的歌曲，请说明完整歌名。");
+            };
+            match delete_song_inner(app, &mut st, idx) {
+                Ok((msg, snap)) => {
+                    drop(st);
+                    let _ = app.emit("songs-updated", ());
+                    let _ = app.emit("library-updated", ());
+                    let _ = app.emit("state-changed", snap);
+                    BotReply::text(format!("🗑️ {msg}"))
+                }
+                Err(e) => BotReply::text(format!("删除失败：{e}")),
+            }
+        }
+        Action::PlaySong { query } => {
+            let Some(idx) = find_song_idx_by_query(&st.songs, &query) else {
+                return BotReply::text(format!("曲库里没找到《{query}》，需要我帮你搜歌并入库吗？"));
+            };
+            let title = st.songs[idx].title.clone();
+            let artist = st.songs[idx].artist.clone();
+            st.load_song_inner(idx, true);
+            let snap = st.snapshot(is_lyrics_visible(app));
+            drop(st);
+            let _ = app.emit("state-changed", snap);
+            BotReply::with_actions(
+                format!("▶️ 已切换并开始播放：《{title}》— {artist}"),
+                vec![("讲解当前句", "__explain_line__"), ("暂停", "暂停"), ("调慢一点", "调慢一点")],
+            )
+        }
+        Action::PlaybackControl { action, speed, loop_mode } => {
+            let reply = match action.as_str() {
+                "play" => {
+                    st.audio.resume();
+                    st.record_current_play();
+                    "▶️ 已继续播放。".to_string()
+                }
+                "pause" => {
+                    st.audio.pause();
+                    "⏸️ 已暂停播放。".to_string()
+                }
+                "next" => {
+                    st.next_song_inner();
+                    let title = st.current_song().map(|s| s.title.clone()).unwrap_or_else(|| "未知歌曲".into());
+                    format!("⏭️ 已切到下一首：《{title}》")
+                }
+                "prev" => {
+                    st.prev_song_inner();
+                    let title = st.current_song().map(|s| s.title.clone()).unwrap_or_else(|| "未知歌曲".into());
+                    format!("⏮️ 已回到上一首：《{title}》")
+                }
+                "set_speed" => {
+                    let spd = speed.unwrap_or(1.0).clamp(0.5, 1.5);
+                    st.audio.set_speed(spd);
+                    st.settings.playback_speed = spd;
+                    st.settings.save(&st.media_dir);
+                    format!("⚡ 播放速度已设为 {:.2}x。", spd)
+                }
+                "set_loop" => {
+                    let mode = loop_mode.as_deref().unwrap_or("list");
+                    if !matches!(mode, "list" | "single" | "sentence" | "shuffle") {
+                        return BotReply::text("不支持的循环模式，可选：列表循环、单曲循环、单句循环、随机播放。");
+                    }
+                    st.change_loop_mode(mode);
+                    let label = match mode {
+                        "single" => "单曲循环",
+                        "sentence" => "单句循环",
+                        "shuffle" => "随机播放",
+                        _ => "列表循环",
+                    };
+                    format!("🔁 播放模式已切换为：{label}")
+                }
+                _ => return BotReply::text("未识别的播放控制指令。"),
+            };
+            let snap = st.snapshot(is_lyrics_visible(app));
+            drop(st);
+            let _ = app.emit("state-changed", snap);
+            BotReply::text(reply)
+        }
+        Action::AdjustLyricTiming { query, delta_ms, reset } => {
+            let target_idx = match query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                Some(q) => {
+                    let Some(idx) = find_song_idx_by_query(&st.songs, q) else {
+                        return BotReply::text(format!("曲库里没找到《{q}》，请核对歌名。"));
+                    };
+                    idx
+                }
+                None => {
+                    let Some(idx) = st.current_idx else {
+                        return BotReply::text("请先选择一首歌曲，再调节歌词时间轴。");
+                    };
+                    idx
+                }
+            };
+            if st.current_idx != Some(target_idx) {
+                let keep_playing = st.audio.is_playing;
+                st.load_song_inner(target_idx, keep_playing);
+            }
+            let song = st.songs[target_idx].clone();
+            if !song.has_timed_lyrics() {
+                return BotReply::text(format!("《{}》没有时间轴歌词，无法微调偏移；你可以让我为它更换歌词版本或整首重打时间轴。", song.title));
+            }
+            let offset = if reset {
+                0
+            } else {
+                (st.lyric_offset(&song) + delta_ms.unwrap_or(0)).clamp(-30_000, 30_000)
+            };
+            let line = line_at_position(&song.analysis.lines, st.audio.position_ms(), offset);
+            let mut settings = st.settings.clone();
+            if offset == 0 {
+                settings.lyric_offsets_ms.remove(&song.id);
+            } else {
+                settings.lyric_offsets_ms.insert(song.id.clone(), offset);
+            }
+            if let Err(e) = settings.try_save(&st.media_dir) {
+                return BotReply::text(format!("保存歌词偏移失败：{e}"));
+            }
+            st.settings = settings;
+            st.active_line_idx = line;
+            let snap = st.snapshot(is_lyrics_visible(app));
+            drop(st);
+            let _ = app.emit("state-changed", snap);
+            let msg = if offset == 0 {
+                format!("⏱️ 已将《{}》的歌词时间轴重置为 0 秒。", song.title)
+            } else {
+                format!("⏱️ 已将《{}》的歌词偏移调整为 {:+.2} 秒。", song.title, f64::from(offset) / 1000.0)
+            };
+            BotReply::text(msg)
+        }
+        Action::AlignSongMedia { query, mode } => {
+            drop(st);
+            let m = mode.as_deref().unwrap_or("smart");
+            execute_align_for_target(app, state, query.as_deref(), m)
+        }
+        Action::RepairMissingAudio { query, all_missing } => {
+            let target_id = query
+                .as_deref()
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+                .and_then(|q| find_song_idx_by_query(&st.songs, q))
+                .map(|idx| st.songs[idx].id.clone());
+            let base_dir = st.base_dir.clone();
+            drop(st);
+            if !has_plus_pack(&base_dir) {
+                return unsupported_feature_reply("在线下载缺失音频", false);
+            }
+            match run_repair_audio_sync(app, target_id.as_deref(), all_missing) {
+                Ok(msg) => BotReply::text(msg),
+                Err(e) => BotReply::text(format!("音频补齐未完成：{e}")),
+            }
+        }
+        Action::StartVocabQuiz {} => {
+            let q_opt = st.quiz_question();
+            drop(st);
+            if let Some(q) = q_opt {
+                let _ = app.emit("show-quiz", q);
+                BotReply::text("🎲 已为你打开生词小考卡片，可以在主窗口作答！")
+            } else {
+                BotReply::text("当前生词本里还没有带释义的生词。先悬停查询几个歌词生词，再点击「生词 → 随堂小考」。")
+            }
+        }
+        Action::UnsupportedFeature { request_summary } => {
+            let has_plus = has_plus_pack(&st.base_dir);
+            drop(st);
+            unsupported_feature_reply(&request_summary, has_plus)
+        }
         Action::LibraryStatus { query } => {
             let named: Vec<_> = query.as_deref().filter(|name| !name.trim().is_empty()).map(|name| {
                 let name = name.trim();
@@ -2624,6 +3805,39 @@ fn apply_chat_action(
                 }
                 matches
             }).unwrap_or_default();
+            if named.is_empty() && candidates.is_empty() {
+                if st.songs.is_empty() {
+                    return BotReply::text("你的曲库目前还是空的。");
+                }
+                let has_plus = has_plus_pack(&st.base_dir);
+                let mut ok_count = 0usize;
+                let mut missing: Vec<String> = Vec::new();
+                for s in &st.songs {
+                    let label = track_text(&s.artist, &s.title);
+                    if song_has_audio(s, &st.media_dir) {
+                        ok_count += 1;
+                    } else {
+                        missing.push(label);
+                    }
+                }
+                let mut msg = format!("曲库共 {} 首歌曲：{} 首本地音频正常，{} 首缺少本地音频。", st.songs.len(), ok_count, missing.len());
+                if !missing.is_empty() {
+                    msg.push_str("\n以下歌曲目前缺少本地音频：\n• ");
+                    msg.push_str(&missing.join("\n• "));
+                }
+                let actions = if !missing.is_empty() && has_plus {
+                    vec![SuggestedAction {
+                        label: "一键补齐全部缺失音频".into(),
+                        cmd: "补齐全部缺失音频".into(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+                return BotReply {
+                    suggested_actions: actions,
+                    ..BotReply::text(msg)
+                };
+            }
             describe_library_tracks(&st.songs, &st.media_dir, if named.is_empty() { candidates } else { &named })
         }
         Action::AddSongs { selection, all } => {
@@ -2670,6 +3884,9 @@ fn bot_command_sync(
         let base = state.lock().unwrap_or_else(|e| e.into_inner()).base_dir.clone();
         return verified_search(&base, query);
     }
+    if let Some((align_mode, song_q)) = parse_deterministic_align_cmd(trimmed) {
+        return execute_align_for_target(app, state, song_q.as_deref(), align_mode);
+    }
 
     let mut st = state.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(script_reply) = handle_flexible_script_intent(&app, &mut st, trimmed) {
@@ -2704,8 +3921,10 @@ fn bot_command_sync(
         return BotReply::text(format!("{detail}《{}》\n{}", song.title,
             song.analysis.vocabulary_report(&st.settings.study_level, &st.log)));
     }
-    if let Some(reply) = singo::help_reply(trimmed) {
-        return BotReply::text(reply);
+    if st.settings.ai_mode == "off" {
+        if let Some(reply) = singo::help_reply(trimmed) {
+            return BotReply::text(reply);
+        }
     }
     if trimmed == "学习进度" || trimmed.contains("我的学习进度") {
         return study_progress(&st.settings, &st.log);
@@ -2724,8 +3943,10 @@ fn bot_command_sync(
         && (request.contains('歌') || singo::level_in(request).is_some())) || low_cmd.starts_with("recommend ")) {
         return recommend_for_chat(&st.songs, &st.log, &st.settings, &low_cmd);
     }
-    if let Some(note) = singo::study_note(trimmed, history) {
-        return BotReply::text(note);
+    if st.settings.ai_mode == "off" {
+        if let Some(note) = singo::study_note(trimmed, history) {
+            return BotReply::text(note);
+        }
     }
     if matches!(request, "关闭小考" | "关掉小考") {
         st.settings.quiz_enabled = false;
@@ -2846,10 +4067,38 @@ fn bot_command_sync(
     };
     let song_title = song.map(|song| track_text(&song.artist, &song.title));
     let line_text = line.map(|line| line.raw_text.clone());
-    let candidates = recent_track_candidates(history);
+    let mut candidates = recent_track_candidates(history);
+    candidates.retain(|cand| {
+        !st.songs.iter().any(|local| track_text(&local.artist, &local.title).eq_ignore_ascii_case(cand))
+    });
     let ai_mode = st.settings.ai_mode.clone();
     let level = st.settings.study_level.clone();
     let profile = build_user_profile_summary(&st.settings, &st.log, &st.songs);
+    let library_summary = if st.songs.is_empty() {
+        "（空）".to_string()
+    } else {
+        st.songs
+            .iter()
+            .take(35)
+            .enumerate()
+            .map(|(i, s)| {
+                let dur_txt = s
+                    .duration
+                    .filter(|d| *d > 0.0)
+                    .map(|d| format!(", 歌词{}s", d.round() as i32))
+                    .unwrap_or_default();
+                let audio_tag = if song_has_audio(s, &st.media_dir) { "" } else { ", 缺本地音频" };
+                format!("{}. {} — {} ({}{}{})", i + 1, s.title, s.artist, s.level_badge(), dur_txt, audio_tag)
+            })
+            .collect::<Vec<_>>()
+            .join("；")
+    };
+    let playback_summary = format!(
+        "语速 {:.2}x，循环模式 {}，当前歌词偏移 {:+.2}s",
+        st.audio.speed,
+        st.settings.loop_mode,
+        song.map(|s| f64::from(st.lyric_offset(s)) / 1000.0).unwrap_or(0.0)
+    );
     if trimmed == "讲这句" {
         if let Some(reference) = &lyric_hint {
             return BotReply::text(reference.clone());
@@ -2862,6 +4111,7 @@ fn bot_command_sync(
     let reference = [dictionary_hint, lyric_hint].into_iter().flatten().collect::<Vec<_>>().join("\n");
     drop(st);
 
+    let _ai_guard = InteractiveAiGuard::acquire();
     let mut worker = ai.lock().unwrap_or_else(|e| e.into_inner());
     if worker.capability(&ai_mode) != "conversation" {
         return BotReply::text(fallback.unwrap_or_else(|| "当前可用搜歌、查词和伴学按钮。对话能力见「设置」。".into()));
@@ -2871,46 +4121,50 @@ fn bot_command_sync(
         "cmd": "chat",
         "tool_protocol": 1,
         "query": trimmed,
-        "song": song_title,
+        "song": song_title.unwrap_or_else(|| "（当前未播放）".to_string()),
         "line": line_text,
         "reference": reference,
         "grammar_reference": grammar_hint,
+        "playback": playback_summary,
+        "library": library_summary,
         "level": level,
         "profile": profile,
         "history": history,
         "candidates": candidates,
     });
     let response = worker.call_json(&req);
-    if response.as_ref().is_none_or(|value| value["ok"] != true) {
+    if response.is_none() {
         worker.stop();
     }
     drop(worker);
     if let Some(resp) = response {
         if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-            if state.lock().unwrap_or_else(|e| e.into_inner()).settings.ai_mode != "advanced" {
+            if state.lock().unwrap_or_else(|e| e.into_inner()).settings.ai_mode != "api" {
                 return BotReply::text("对话模式已切换。请在当前模式继续。");
             }
             if let Some(action) = resp.get("action").cloned() {
                 let Ok(action) = serde_json::from_value(action) else {
                     return BotReply::text("我没能识别这次操作的参数。请说明要处理的歌曲或条件。");
                 };
-                return apply_chat_action(state, action, history, &candidates);
+                return apply_chat_action(app, state, action, history, &candidates);
             }
             if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()) {
                 if resp["app_reply"] == true {
                     return BotReply::text(reply);
                 }
-                let footer = if resp["tools_enabled"] == false || !candidates.is_empty() {
+                let footer = if resp["tools_enabled"] == false {
                     "AI 生成 · 此回复未执行曲库操作"
                 } else {
                     "AI 生成 · 可对照词典或歌词核实"
                 };
                 return BotReply::text(format!("{reply}\n\n{footer}"));
             }
+        } else if let Some(err) = resp.get("error").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            return BotReply::text(format!("⚠️ AI 服务请求未完成（{err}），本次未执行曲库操作，请稍后重试。"));
         }
     }
 
-    BotReply::text(fallback.unwrap_or_else(|| "本地 AI 暂不可用。请确认 Python 依赖和模型文件已安装。".into()))
+    BotReply::text(fallback.unwrap_or_else(|| "AI 服务暂时繁忙或未返回有效回复，请稍后重试。".into()))
 }
 
 #[derive(Serialize)]
@@ -2927,7 +4181,7 @@ struct VocabItem {
 }
 
 #[tauri::command]
-fn get_vocab_list(state: State<'_, Mutex<AppState>>) -> Vec<VocabItem> {
+async fn get_vocab_list(state: State<'_, Mutex<AppState>>) -> Result<Vec<VocabItem>, String> {
     let st = state.lock().unwrap_or_else(|e| e.into_inner());
     let mut items: Vec<VocabItem> = st
         .log
@@ -2946,31 +4200,38 @@ fn get_vocab_list(state: State<'_, Mutex<AppState>>) -> Vec<VocabItem> {
         })
         .collect();
     items.sort_by(|a, b| a.mastered.cmp(&b.mastered).then_with(|| b.count.cmp(&a.count)));
-    items
+    Ok(items)
 }
 
 #[tauri::command]
-fn toggle_vocab_mastered(state: State<'_, Mutex<AppState>>, lemma: String) -> bool {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let media_dir = st.media_dir.clone();
-    if let Some(w) = st.log.words.get_mut(&lemma) {
-        w.mastered = !w.mastered;
-        let m = w.mastered;
-        st.log.save(&media_dir);
-        return m;
+async fn toggle_vocab_mastered(state: State<'_, Mutex<AppState>>, lemma: String) -> Result<bool, String> {
+    let (res, to_save) = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = st.log.words.get_mut(&lemma) {
+            w.mastered = !w.mastered;
+            let m = w.mastered;
+            (m, Some((st.log.clone(), st.media_dir.clone())))
+        } else {
+            (false, None)
+        }
+    };
+    if let Some((log, media_dir)) = to_save {
+        log.save(&media_dir);
     }
-    false
+    Ok(res)
 }
 
 #[tauri::command]
-fn delete_vocab_word(state: State<'_, Mutex<AppState>>, lemma: String) -> bool {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let media_dir = st.media_dir.clone();
-    let removed = st.log.words.remove(&lemma).is_some();
-    if removed {
-        st.log.save(&media_dir);
+async fn delete_vocab_word(state: State<'_, Mutex<AppState>>, lemma: String) -> Result<bool, String> {
+    let (removed, to_save) = {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let r = st.log.words.remove(&lemma).is_some();
+        (r, r.then(|| (st.log.clone(), st.media_dir.clone())))
+    };
+    if let Some((log, media_dir)) = to_save {
+        log.save(&media_dir);
     }
-    removed
+    Ok(removed)
 }
 
 #[derive(Clone, Serialize)]
@@ -2990,11 +4251,38 @@ fn normalize_api_root(raw: &str) -> String {
         .to_string()
 }
 
-fn pick_preferred_model(models: &[String]) -> String {
+fn pick_preferred_model(models: &[String], prefer_free: bool) -> String {
+    if prefer_free {
+        let free_preferred = [
+            "google/gemini-2.0-flash-exp:free",
+            "deepseek/deepseek-chat-v3-0324:free",
+            "deepseek/deepseek-r1:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen3-32b:free",
+        ];
+        for p in free_preferred {
+            if let Some(found) = models.iter().find(|m| m.eq_ignore_ascii_case(p)) {
+                return found.clone();
+            }
+        }
+        if let Some(any_free) = models.iter().find(|m| {
+            let low = m.to_lowercase();
+            low.ends_with(":free") && !low.contains("embed") && !low.contains("vision-only")
+        }) {
+            return any_free.clone();
+        }
+    }
     let preferred = [
+        "google/gemini-2.5-flash",
+        "google/gemini-2.0-flash-001",
+        "openai/gpt-4o-mini",
         "gpt-4o-mini",
         "gpt-4.1-mini",
         "deepseek-chat",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest",
         "gemini-2.5-flash",
         "gemini-2.0-flash",
         "qwen-plus",
@@ -3018,27 +4306,80 @@ fn pick_preferred_model(models: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn probe_models_at(root: &str, api_key: &str) -> Option<Vec<String>> {
+fn parse_ureq_error(err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(code, resp) => {
+            let body = resp.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+                .unwrap_or_else(|| body.chars().take(120).collect());
+            format!("HTTP {code}: {msg}")
+        }
+        ureq::Error::Transport(t) => format!("网络连接失败（{}）", t),
+    }
+}
+
+fn probe_models_at(root: &str, api_key: &str) -> Result<Vec<String>, String> {
     let url = format!("{}/models", root.trim_end_matches('/'));
     let resp = ureq::get(&url)
         .set("Authorization", &format!("Bearer {}", api_key.trim()))
         .set("User-Agent", "SingLingo/1.0")
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
         .call()
-        .ok()?;
-    let json = resp.into_json::<serde_json::Value>().ok()?;
-    let data = json.get("data").and_then(|v| v.as_array())?;
+        .map_err(parse_ureq_error)?;
+    let json = resp.into_json::<serde_json::Value>().map_err(|e| e.to_string())?;
+    let data = json
+        .get("data")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "接口未返回标准 models.data 列表".to_string())?;
     let mut models: Vec<String> = data
         .iter()
-        .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
+        .filter_map(|item| item.get("id").and_then(|v| v.as_str()))
+        .map(|s| s.strip_prefix("models/").unwrap_or(s).trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
     models.sort();
     models.dedup();
     if models.is_empty() {
-        None
+        Err("模型列表为空".to_string())
     } else {
-        Some(models)
+        Ok(models)
+    }
+}
+
+fn probe_google_native_models(api_key: &str) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
+        api_key.trim()
+    );
+    let resp = ureq::get(&url)
+        .set("User-Agent", "SingLingo/1.0")
+        .timeout(std::time::Duration::from_secs(10))
+        .call()
+        .map_err(parse_ureq_error)?;
+    let json = resp.into_json::<serde_json::Value>().map_err(|e| e.to_string())?;
+    let arr = json
+        .get("models")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Google 接口未返回 models 列表".to_string())?;
+    let mut models: Vec<String> = arr
+        .iter()
+        .filter(|m| {
+            m.get("supportedGenerationMethods")
+                .and_then(|v| v.as_array())
+                .is_none_or(|methods| methods.iter().any(|x| x.as_str() == Some("generateContent")))
+        })
+        .filter_map(|m| m.get("name").and_then(|v| v.as_str()))
+        .map(|s| s.strip_prefix("models/").unwrap_or(s).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        Err("Google 模型列表为空".to_string())
+    } else {
+        Ok(models)
     }
 }
 
@@ -3048,12 +4389,13 @@ fn discover_api_sync(api_key: &str, api_base_url: Option<&str>) -> Result<ApiDis
         return Err("请先填入 API Key。".to_string());
     }
     let custom = api_base_url.map(normalize_api_root).unwrap_or_default();
+    let is_google = custom.is_empty() && (key.starts_with("AIza") || key.starts_with("AQ."));
     let candidates: Vec<(&str, String)> = if !custom.is_empty() {
         vec![("自定义接口", custom)]
     } else if key.starts_with("sk-or-v1-") {
         vec![("OpenRouter", "https://openrouter.ai/api/v1".into())]
-    } else if key.starts_with("AIza") {
-        vec![("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai".into())]
+    } else if is_google {
+        vec![("Google Gemini (AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai".into())]
     } else if key.starts_with("gsk_") {
         vec![("Groq", "https://api.groq.com/openai/v1".into())]
     } else {
@@ -3065,18 +4407,301 @@ fn discover_api_sync(api_key: &str, api_base_url: Option<&str>) -> Result<ApiDis
             ("SiliconFlow", "https://api.siliconflow.cn/v1".into()),
         ]
     };
+    let mut last_err = String::new();
     for (name, root) in candidates {
-        if let Some(models) = probe_models_at(&root, key) {
-            let selected_model = pick_preferred_model(&models);
-            return Ok(ApiDiscoveryResult {
-                base_url: format!("{}/chat/completions", root.trim_end_matches('/')),
-                models,
-                selected_model,
-                provider_name: name.to_string(),
-            });
+        let is_openrouter = key.starts_with("sk-or-v1-") || root.contains("openrouter.ai");
+        match probe_models_at(&root, key) {
+            Ok(models) => {
+                let selected_model = pick_preferred_model(&models, is_openrouter);
+                return Ok(ApiDiscoveryResult {
+                    base_url: format!("{}/chat/completions", root.trim_end_matches('/')),
+                    models,
+                    selected_model,
+                    provider_name: name.to_string(),
+                });
+            }
+            Err(e) => {
+                last_err = format!("{name}: {e}");
+            }
+        }
+        if is_google {
+            if let Ok(models) = probe_google_native_models(key) {
+                let selected_model = pick_preferred_model(&models, false);
+                return Ok(ApiDiscoveryResult {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions".into(),
+                    models,
+                    selected_model,
+                    provider_name: "Google Gemini (AI Studio)".to_string(),
+                });
+            }
         }
     }
-    Err("未能自动匹配该 Key 的服务商或拉取模型列表；如果是中转站，请在下方补充 API 地址。".to_string())
+    Err(format!("未能拉取模型列表（{last_err}）。如果是国内网络直连 Google AI Studio，可能需要开启系统代理或填写中转站地址。"))
+}
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, val) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(val);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn base64url_no_pad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if i + 1 < bytes.len() {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if i + 2 < bytes.len() {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        }
+        i += 3;
+    }
+    out
+}
+
+fn pkce_s256_challenge(verifier: &str) -> String {
+    base64url_no_pad(&sha256_bytes(verifier.as_bytes()))
+}
+
+fn make_pkce_verifier() -> String {
+    static SEQ: AtomicUsize = AtomicUsize::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let seed = format!("SingLingo:{nanos}:{}:{}:{seq}", std::process::id(), (&nanos as *const _ as usize));
+    base64url_no_pad(&sha256_bytes(seed.as_bytes()))
+}
+
+fn open_url_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("仅支持打开 https:// 安全链接。".into());
+    }
+    Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|e| format!("无法打开默认浏览器：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    open_url_in_browser(url.trim())
+}
+
+fn url_decode_param(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let src = raw.as_bytes();
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] == b'%' && i + 2 < src.len() {
+            if let Ok(hex) = std::str::from_utf8(&src[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    bytes.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        bytes.push(if src[i] == b'+' { b' ' } else { src[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn extract_oauth_code(request_line: &str) -> Option<String> {
+    let path = request_line.split_whitespace().nth(1)?;
+    let (_, query) = path.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "code" && !v.is_empty() {
+                return Some(url_decode_param(v));
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Serialize)]
+struct OpenRouterAuthResult {
+    api_key: String,
+    base_url: String,
+    models: Vec<String>,
+    selected_model: String,
+    provider_name: String,
+}
+
+#[tauri::command]
+async fn start_openrouter_oauth(app: tauri::AppHandle) -> Result<OpenRouterAuthResult, String> {
+    let verifier = make_pkce_verifier();
+    let challenge = pkce_s256_challenge(&verifier);
+
+    let (port, code) = tauri::async_runtime::spawn_blocking(move || -> Result<(u16, String), String> {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:3000")
+            .or_else(|_| TcpListener::bind("127.0.0.1:43210"))
+            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+            .map_err(|e| format!("无法启动本地授权回调端口：{e}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("无法配置回调监听：{e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let callback_url = format!("http://127.0.0.1:{port}/");
+        let auth_url = format!(
+            "https://openrouter.ai/auth?callback_url={}&code_challenge={challenge}&code_challenge_method=S256",
+            callback_url.replace(':', "%3A").replace('/', "%2F")
+        );
+        open_url_in_browser(&auth_url)?;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    if let Some(code) = extract_oauth_code(first_line) {
+                        let html = "<!doctype html><meta charset=\"utf-8\"><title>SingLingo 授权完成</title><body style=\"font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"padding:24px 28px;border-radius:14px;background:#1e293b;border:1px solid #818cf8;text-align:center\"><h2>✅ OpenRouter 授权成功</h2><p>SingLingo 已收到连接授权，你可以关闭这个网页回到桌面软件。</p></div></body>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                        return Ok((port, code));
+                    }
+                    let empty = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(empty.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+                Err(e) => return Err(format!("接收授权回调失败：{e}")),
+            }
+        }
+        Err("等待浏览器授权超时（3 分钟）。请完成 OpenRouter 登录并点击 Authorize 后重试。".into())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let _ = port;
+    let exchanged = tauri::async_runtime::spawn_blocking(move || -> Result<OpenRouterAuthResult, String> {
+        let resp = ureq::post("https://openrouter.ai/api/v1/auth/keys")
+            .set("User-Agent", "SingLingo/1.0")
+            .timeout(std::time::Duration::from_secs(15))
+            .send_json(serde_json::json!({
+                "code": code,
+                "code_verifier": verifier,
+                "code_challenge_method": "S256",
+            }))
+            .map_err(parse_ureq_error)?;
+        let json = resp.into_json::<serde_json::Value>().map_err(|e| e.to_string())?;
+        let api_key = json["key"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "OpenRouter 未返回有效密钥，请重试。".to_string())?
+            .to_string();
+        let discovered = discover_api_sync(&api_key, Some("https://openrouter.ai/api/v1"))?;
+        Ok(OpenRouterAuthResult {
+            api_key,
+            base_url: discovered.base_url,
+            models: discovered.models,
+            selected_model: discovered.selected_model,
+            provider_name: "OpenRouter (一键授权)".into(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    {
+        let state = app.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut settings = st.settings.clone();
+        settings.ai_mode = "api".into();
+        settings.api_key = exchanged.api_key.clone();
+        settings.api_base_url = exchanged.base_url.clone();
+        settings.api_model = exchanged.selected_model.clone();
+        settings.try_save(&st.media_dir)?;
+        st.settings = settings;
+    }
+    {
+        let ai = app.state::<Mutex<AiWorkerState>>();
+        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
+        aist.set_api_config(&exchanged.base_url, &exchanged.selected_model, &exchanged.api_key);
+        aist.select("api");
+    }
+    let _ = app.emit("lyrics-profile-updated", ());
+    Ok(exchanged)
 }
 
 #[tauri::command]
@@ -3123,6 +4748,7 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
                 Err(msg) => return msg,
             }
         }
+        let _ai_guard = InteractiveAiGuard::acquire();
         let ai = app.state::<Mutex<AiWorkerState>>();
         let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
         aist.set_api_config(&url, &model, &key);
@@ -3134,6 +4760,8 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
         }));
         if resp.as_ref().is_some_and(|r| r["ok"] == true) {
             format!("连接成功！已就绪模型：{model}")
+        } else if let Some(err) = resp.as_ref().and_then(|r| r["error"].as_str()).filter(|s| !s.is_empty()) {
+            format!("连接失败（{err}）。若显示 503 为服务商临时繁忙，稍后重试或切换模型即可。")
         } else {
             "连接失败：请检查 API Key、网络或中转站地址，以及本机 Python 环境。".to_string()
         }
@@ -3142,75 +4770,113 @@ async fn test_api_connection(app: tauri::AppHandle) -> String {
     .unwrap_or_else(|_| "测试超时".to_string())
 }
 
-#[tauri::command]
-fn is_offline_ai_ready(state: State<'_, Mutex<AppState>>) -> bool {
-    let base_dir = state.lock().unwrap_or_else(|e| e.into_inner()).base_dir.clone();
-    let dir = base_dir.join("backend").join("models").join("qwen3-4b-instruct-q4");
-    let has_gguf = std::fs::read_dir(&dir)
-        .ok()
-        .is_some_and(|entries| {
-            entries.flatten().any(|e| {
-                e.path().extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
-            })
-        });
-    has_gguf && (dir.join("llama-server.exe").is_file() || dir.join("llama-cli.exe").is_file())
+fn has_plus_pack(base_dir: &Path) -> bool {
+    base_dir
+        .join("addons")
+        .join("plus_pack")
+        .join("plus_provider.py")
+        .is_file()
 }
 
 #[tauri::command]
-async fn install_offline_ai_model(app: tauri::AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_dir = app
-            .state::<Mutex<AppState>>()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .base_dir
-            .clone();
-        let ps1 = base_dir.join("install_deps.ps1");
-        let ok = if ps1.is_file() {
-            Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &ps1.to_string_lossy(),
-                    "-InstDir",
-                    &base_dir.to_string_lossy(),
-                    "-Mode",
-                    "ai4b",
-                ])
-                .creation_flags(0x08000000)
-                .status()
-                .is_ok_and(|s| s.success())
-        } else {
-            let py = resolve_python(&base_dir);
-            let pip_ok = Command::new(&py)
-                .args(["-m", "pip", "install", "transformers>=4.51"])
-                .creation_flags(0x08000000)
-                .status()
-                .is_ok_and(|s| s.success());
-            let script = base_dir.join("backend").join("setup_singo_model.py");
-            pip_ok
-                && Command::new(&py)
-                    .arg(script)
-                    .creation_flags(0x08000000)
-                    .status()
-                    .is_ok_and(|s| s.success())
-        };
-        if !ok {
-            return Err("离线 AI 模型下载或安装失败，请检查网络连接后重试。".to_string());
+async fn install_plus_pack_bytes(
+    app: tauri::AppHandle,
+    zip_bytes: Vec<u8>,
+) -> Result<String, String> {
+    if zip_bytes.is_empty() {
+        return Err("未收到扩展包文件内容。".into());
+    }
+    let base_dir = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .base_dir
+        .clone();
+
+    let (plus_ok, yt_note) = tauri::async_runtime::spawn_blocking(move || -> Result<(bool, String), String> {
+        let temp_root = std::env::temp_dir().join(format!("singlingo_plus_import_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        std::fs::create_dir_all(&temp_root).map_err(|e| e.to_string())?;
+        let zip_path = temp_root.join("plus_pack.zip");
+        let unpack_dir = temp_root.join("unpacked");
+        std::fs::write(&zip_path, &zip_bytes).map_err(|e| e.to_string())?;
+
+        let mut expand_cmd = Command::new("powershell");
+        expand_cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                zip_path.to_string_lossy().replace('\'', "''"),
+                unpack_dir.to_string_lossy().replace('\'', "''")
+            ),
+        ]);
+        let expand_out = run_command_with_timeout(expand_cmd, std::time::Duration::from_secs(30), None)?;
+        if !expand_out.status.success() {
+            let err = String::from_utf8_lossy(&expand_out.stderr).trim().to_string();
+            let _ = std::fs::remove_dir_all(&temp_root);
+            return Err(format!("解压扩展包失败：{err}"));
         }
-        let ai = app.state::<Mutex<AiWorkerState>>();
-        let mut aist = ai.lock().unwrap_or_else(|e| e.into_inner());
-        aist.stop();
-        aist.failed = false;
-        aist.select("advanced");
-        drop(aist);
-        let _ = app.emit("ai-model-installed", ());
-        Ok("离线 AI 模型已下载并配置完成，现已启用！".to_string())
+
+        let src_dir = if unpack_dir.join("plus_provider.py").is_file() || unpack_dir.join("oxford_5000.json").is_file() {
+            unpack_dir.clone()
+        } else if unpack_dir.join("plus_pack").join("plus_provider.py").is_file() {
+            unpack_dir.join("plus_pack")
+        } else if unpack_dir.join("addons").join("plus_pack").join("plus_provider.py").is_file() {
+            unpack_dir.join("addons").join("plus_pack")
+        } else {
+            let _ = std::fs::remove_dir_all(&temp_root);
+            return Err("压缩包内容无效：未找到 plus_provider.py。请确认导入的是 SingLingo-Plus-Pack.zip。".into());
+        };
+
+        let target_dir = base_dir.join("addons").join("plus_pack");
+        std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(&src_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name() {
+                    std::fs::copy(&path, target_dir.join(name)).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        let py = resolve_python(&base_dir);
+        let mut yt_check = Command::new(&py);
+        yt_check.args(["-c", "import yt_dlp"]);
+        let has_ytdlp = run_command_with_timeout(yt_check, std::time::Duration::from_secs(6), None)
+            .is_ok_and(|o| o.status.success());
+        let yt_note = if has_ytdlp {
+            String::new()
+        } else {
+            "（提示：若需使用在线下载音轨，请运行一次 pip install yt-dlp。）".to_string()
+        };
+        Ok((has_plus_pack(&base_dir), yt_note))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    let snap = {
+        let state = app.state::<Mutex<AppState>>();
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let data_dir = st.base_dir.join("backend").join("data");
+        st.dict = DictionaryStore::load(&data_dir);
+        let current_id = st.current_song().map(|s| s.id.clone());
+        st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+        st.current_idx = current_id.and_then(|id| st.songs.iter().position(|s| s.id == id));
+        st.snapshot(is_lyrics_visible(&app))
+    };
+    let _ = app.emit("songs-updated", ());
+    let _ = app.emit("lyrics-profile-updated", ());
+    let _ = app.emit("state-changed", snap);
+    if plus_ok {
+        Ok(format!("✅ 扩展加强包已安装，已解锁在线搜歌、音源替换与扩展词典。{yt_note}"))
+    } else {
+        Ok("扩展包已写入，但部分组件未检测到。".into())
+    }
 }
 
 #[tauri::command]
@@ -3222,35 +4888,32 @@ async fn get_env_status(app: tauri::AppHandle) -> serde_json::Value {
             .unwrap_or_else(|e| e.into_inner())
             .base_dir
             .clone();
+        let plus_ok = has_plus_pack(&base_dir);
         let py = resolve_python(&base_dir);
-        let py_ok = Command::new(&py)
-            .arg("--version")
-            .creation_flags(0x08000000)
-            .output()
+        let mut py_ver_cmd = Command::new(&py);
+        py_ver_cmd.arg("--version");
+        let py_ok = run_command_with_timeout(py_ver_cmd, std::time::Duration::from_secs(8), None)
             .is_ok_and(|o| o.status.success());
         let spacy_ok = if py_ok {
-            Command::new(&py)
-                .args(["-c", "import spacy; spacy.load('en_core_web_sm')"])
-                .creation_flags(0x08000000)
-                .output()
+            let backend_dir = base_dir.join("backend");
+            let mut ana_cmd = Command::new(&py);
+            ana_cmd
+                .current_dir(&backend_dir)
+                .args(["-c", "from analyzer import CEFRAnalyzer; CEFRAnalyzer()"]);
+            run_command_with_timeout(ana_cmd, std::time::Duration::from_secs(6), None)
                 .is_ok_and(|o| o.status.success())
         } else {
             false
         };
-        let model_ok = base_dir
-            .join("backend")
-            .join("models")
-            .join("qwen3-4b-instruct-q4")
-            .is_dir();
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "python_ok": py_ok,
             "spacy_ok": spacy_ok,
-            "model_4b_ok": model_ok,
+            "plus_pack_installed": plus_ok,
         })
     })
     .await
-    .unwrap_or_else(|_| serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
+    .unwrap_or_else(|_| serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "plus_pack_installed": false }))
 }
 
 fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
@@ -3369,101 +5032,108 @@ fn parse_lrc_lines(lrc_text: &str) -> Vec<(f64, String)> {
 }
 
 #[tauri::command]
-fn import_local_song_bytes(
+async fn import_local_song_bytes(
     app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
     mp3_name: String,
     mp3_bytes: Vec<u8>,
     lrc_text: Option<String>,
     title: Option<String>,
     artist: Option<String>,
 ) -> Result<String, String> {
-    if mp3_bytes.is_empty() {
-        return Err("音频文件为空".into());
-    }
-    let clean_name: String = mp3_name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
-        .collect();
-    let file_name = if clean_name.to_lowercase().ends_with(".mp3") {
-        clean_name
-    } else {
-        format!("{clean_name}.mp3")
-    };
-    let stem = Path::new(&mp3_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Local Song")
-        .replace('_', " ");
-    let song_title = title.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| stem.clone());
-    let song_artist = artist.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "本地导入".to_string());
-    let song_id = format!(
-        "local_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(1)
-    );
-
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let dest = st.media_dir.join(&file_name);
-    std::fs::write(&dest, &mp3_bytes).map_err(|e| e.to_string())?;
-    let parsed_lines = parse_lrc_lines(lrc_text.as_deref().unwrap_or(""));
-    let lines_json: Vec<serde_json::Value> = parsed_lines
-        .iter()
-        .map(|(time, raw_text)| {
-            let tokens: Vec<serde_json::Value> = raw_text
-                .split_whitespace()
-                .map(|tok| {
-                    let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
-                    let lemma = if trimmed.is_empty() {
-                        tok.to_lowercase()
-                    } else {
-                        trimmed.to_lowercase()
-                    };
-                    serde_json::json!({
-                        "text": tok,
-                        "lemma": lemma,
-                        "type": if trimmed.is_empty() { "punct" } else { "word" }
+    tauri::async_runtime::spawn_blocking(move || {
+        if mp3_bytes.is_empty() {
+            return Err("音频文件为空".into());
+        }
+        let clean_name: String = mp3_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+            .collect();
+        let low_clean = clean_name.to_lowercase();
+        let file_name = if low_clean.ends_with(".mp3")
+            || low_clean.ends_with(".wav")
+            || low_clean.ends_with(".m4a")
+        {
+            clean_name
+        } else {
+            format!("{clean_name}.mp3")
+        };
+        let stem = Path::new(&mp3_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Local Song")
+            .replace('_', " ");
+        let song_title = title.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| stem.clone());
+        let song_artist = artist.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "本地导入".to_string());
+        let song_id = format!(
+            "local_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(1)
+        );
+        let parsed_lines = parse_lrc_lines(lrc_text.as_deref().unwrap_or(""));
+        let lines_json: Vec<serde_json::Value> = parsed_lines
+            .iter()
+            .map(|(time, raw_text)| {
+                let tokens: Vec<serde_json::Value> = raw_text
+                    .split_whitespace()
+                    .map(|tok| {
+                        let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                        let lemma = if trimmed.is_empty() {
+                            tok.to_lowercase()
+                        } else {
+                            trimmed.to_lowercase()
+                        };
+                        serde_json::json!({
+                            "text": tok,
+                            "lemma": lemma,
+                            "type": if trimmed.is_empty() { "punct" } else { "word" }
+                        })
                     })
+                    .collect();
+                serde_json::json!({
+                    "time": time,
+                    "raw_text": raw_text,
+                    "tokens": tokens
                 })
-                .collect();
-            serde_json::json!({
-                "time": time,
-                "raw_text": raw_text,
-                "tokens": tokens
             })
-        })
-        .collect();
+            .collect();
 
-    let lib_path = st.media_dir.join("library.json");
-    let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    obj.insert(
-        song_id.clone(),
-        serde_json::json!({
-            "id": song_id,
-            "title": song_title,
-            "artist": song_artist,
-            "audio_url": file_name,
-            "analysis": { "lines": lines_json }
-        }),
-    );
-    let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
-    std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+        let state = app.state::<Mutex<AppState>>();
+        let snap = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let dest = st.media_dir.join(&file_name);
+            std::fs::write(&dest, &mp3_bytes).map_err(|e| e.to_string())?;
+            let lib_path = st.media_dir.join("library.json");
+            let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            obj.insert(
+                song_id.clone(),
+                serde_json::json!({
+                    "id": song_id,
+                    "title": song_title,
+                    "artist": song_artist,
+                    "audio_url": file_name,
+                    "analysis": { "lines": lines_json }
+                }),
+            );
+            let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+            std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
 
-    st.songs = load_songs(&st.media_dir, &st.dict.oxford);
-    let idx = st.songs.iter().position(|s| s.id == song_id).unwrap_or(0);
-    st.load_song_inner(idx, true);
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
-    spawn_song_precache(app.clone(), idx);
-    let _ = app.emit("songs-updated", ());
-    let _ = app.emit("library-updated", ());
-    let _ = app.emit("state-changed", snap);
-    Ok(format!("已导入并播放《{}》", song_title))
+            st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+            let idx = st.songs.iter().position(|s| s.id == song_id).unwrap_or(0);
+            st.load_song_inner(idx, true);
+            st.snapshot(is_lyrics_visible(&app))
+        };
+        let _ = app.emit("songs-updated", ());
+        let _ = app.emit("library-updated", ());
+        let _ = app.emit("state-changed", snap);
+        Ok(format!("已导入并播放《{}》", song_title))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Clone, Serialize)]
@@ -3475,7 +5145,7 @@ struct LyricCandidate {
 }
 
 #[tauri::command]
-fn enqueue_next(state: State<'_, Mutex<AppState>>, song_idx: usize) -> Result<String, String> {
+async fn enqueue_next(state: State<'_, Mutex<AppState>>, song_idx: usize) -> Result<String, String> {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let title = st
         .songs
@@ -3492,15 +5162,18 @@ async fn list_lyric_candidates(
     state: State<'_, Mutex<AppState>>,
     song_idx: Option<usize>,
 ) -> Result<Vec<LyricCandidate>, String> {
-    let (artist, title) = {
+    let (base_dir, artist, title) = {
         let st = state.lock().unwrap_or_else(|e| e.into_inner());
         let song = match song_idx {
             Some(i) => st.songs.get(i),
             None => st.current_song(),
         }
         .ok_or_else(|| "当前没有选中歌曲".to_string())?;
-        (song.artist.clone(), song.title.clone())
+        (st.base_dir.clone(), song.artist.clone(), song.title.clone())
     };
+    if !has_plus_pack(&base_dir) {
+        return Err("当前为开源纯净版，未安装在线歌词扩展包。可在「曲库」直接导入本地 .lrc，或在「设置 → 扩展组件包」导入加强包。".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let query = format!("{} {}", artist, title);
         let url = format!(
@@ -3550,86 +5223,92 @@ async fn list_lyric_candidates(
 }
 
 #[tauri::command]
-fn apply_lyric_candidate(
+async fn apply_lyric_candidate(
     app: tauri::AppHandle,
-    state: State<'_, Mutex<AppState>>,
     song_idx: Option<usize>,
     synced_lyrics: String,
     duration: Option<f64>,
 ) -> Result<String, String> {
-    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-    let target_idx = song_idx.or(st.current_idx).ok_or_else(|| "当前没有选中歌曲".to_string())?;
-    let (song_id, title) = {
-        let s = st.songs.get(target_idx).ok_or_else(|| "找不到该歌曲".to_string())?;
-        (s.id.clone(), s.title.clone())
-    };
-    let parsed_lines = parse_lrc_lines(&synced_lyrics);
-    if parsed_lines.is_empty() {
-        return Err("所选歌词没有有效时间轴".into());
-    }
-    let lines_json: Vec<serde_json::Value> = parsed_lines
-        .iter()
-        .map(|(time, raw_text)| {
-            let tokens: Vec<serde_json::Value> = raw_text
-                .split_whitespace()
-                .map(|tok| {
-                    let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
-                    let lemma = if trimmed.is_empty() {
-                        tok.to_lowercase()
-                    } else {
-                        trimmed.to_lowercase()
-                    };
-                    serde_json::json!({
-                        "text": tok,
-                        "lemma": lemma,
-                        "type": if trimmed.is_empty() { "punct" } else { "word" }
+    tauri::async_runtime::spawn_blocking(move || {
+        let parsed_lines = parse_lrc_lines(&synced_lyrics);
+        if parsed_lines.is_empty() {
+            return Err("所选歌词没有有效时间轴".into());
+        }
+        let lines_json: Vec<serde_json::Value> = parsed_lines
+            .iter()
+            .map(|(time, raw_text)| {
+                let tokens: Vec<serde_json::Value> = raw_text
+                    .split_whitespace()
+                    .map(|tok| {
+                        let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphabetic());
+                        let lemma = if trimmed.is_empty() {
+                            tok.to_lowercase()
+                        } else {
+                            trimmed.to_lowercase()
+                        };
+                        serde_json::json!({
+                            "text": tok,
+                            "lemma": lemma,
+                            "type": if trimmed.is_empty() { "punct" } else { "word" }
+                        })
                     })
+                    .collect();
+                serde_json::json!({
+                    "time": time,
+                    "raw_text": raw_text,
+                    "tokens": tokens
                 })
-                .collect();
-            serde_json::json!({
-                "time": time,
-                "raw_text": raw_text,
-                "tokens": tokens
             })
-        })
-        .collect();
+            .collect();
 
-    let lib_path = st.media_dir.join("library.json");
-    let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if let Some(entry) = obj.get_mut(&song_id).and_then(|v| v.as_object_mut()) {
-        entry.insert("raw_lyrics".into(), serde_json::Value::String(synced_lyrics));
-        if let Some(d) = duration {
-            entry.insert("duration".into(), serde_json::json!(d));
-        }
-        entry.insert("analysis".into(), serde_json::json!({ "lines": lines_json }));
-    }
-    let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
-    std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+        let state = app.state::<Mutex<AppState>>();
+        let (title, snap) = {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            let target_idx = song_idx.or(st.current_idx).ok_or_else(|| "当前没有选中歌曲".to_string())?;
+            let (song_id, title) = {
+                let s = st.songs.get(target_idx).ok_or_else(|| "找不到该歌曲".to_string())?;
+                (s.id.clone(), s.title.clone())
+            };
 
-    let mut settings = st.settings.clone();
-    settings.lyric_offsets_ms.remove(&song_id);
-    settings.try_save(&st.media_dir)?;
-    st.settings = settings;
-
-    let cur_pos = st.audio.position_ms();
-    st.songs = load_songs(&st.media_dir, &st.dict.oxford);
-    if let Some(new_idx) = st.songs.iter().position(|s| s.id == song_id) {
-        if st.current_idx == Some(target_idx) {
-            st.current_idx = Some(new_idx);
-            if let Some(song) = st.current_song().filter(|s| s.has_timed_lyrics()) {
-                st.active_line_idx = line_at_position(&song.analysis.lines, cur_pos, 0);
+            let lib_path = st.media_dir.join("library.json");
+            let mut obj: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&lib_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            if let Some(entry) = obj.get_mut(&song_id).and_then(|v| v.as_object_mut()) {
+                entry.insert("raw_lyrics".into(), serde_json::Value::String(synced_lyrics));
+                if let Some(d) = duration {
+                    entry.insert("duration".into(), serde_json::json!(d));
+                }
+                entry.insert("analysis".into(), serde_json::json!({ "lines": lines_json }));
             }
-        }
-    }
-    let snap = st.snapshot(is_lyrics_visible(&app));
-    drop(st);
-    let _ = app.emit("songs-updated", ());
-    let _ = app.emit("library-updated", ());
-    let _ = app.emit("state-changed", snap);
-    Ok(format!("已切换《{}》的歌词时间轴版本", title))
+            let next_json = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+            std::fs::write(&lib_path, next_json).map_err(|e| e.to_string())?;
+
+            let mut settings = st.settings.clone();
+            settings.lyric_offsets_ms.remove(&song_id);
+            settings.try_save(&st.media_dir)?;
+            st.settings = settings;
+
+            let cur_pos = st.audio.position_ms();
+            st.songs = load_songs(&st.media_dir, &st.dict.oxford);
+            if let Some(new_idx) = st.songs.iter().position(|s| s.id == song_id) {
+                if st.current_idx == Some(target_idx) {
+                    st.current_idx = Some(new_idx);
+                    if let Some(song) = st.current_song().filter(|s| s.has_timed_lyrics()) {
+                        st.active_line_idx = line_at_position(&song.analysis.lines, cur_pos, 0);
+                    }
+                }
+            }
+            (title, st.snapshot(is_lyrics_visible(&app)))
+        };
+        let _ = app.emit("songs-updated", ());
+        let _ = app.emit("library-updated", ());
+        let _ = app.emit("state-changed", snap);
+        Ok(format!("已切换《{}》的歌词时间轴版本", title))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn spawn_global_media_keys(app: tauri::AppHandle) {
@@ -3769,7 +5448,7 @@ mod singo_tests {
         let result = recommend_for_chat(&[], &StudyLog::default(), &settings, "推荐两首 B1 慢速英文歌");
         assert_eq!(result.suggested_queries, ["Passenger - Let Her Go", "Adele - Someone Like You"]);
         assert!(result.reply.contains("跟读") || result.reply.contains("settle down"));
-        assert!(recommend_for_chat(&[], &StudyLog::default(), &settings, "推荐 B1 慢速摇滚歌").suggested_queries.is_empty());
+        assert!(!recommend_for_chat(&[], &StudyLog::default(), &settings, "推荐 B1 慢速摇滚歌").suggested_queries.is_empty());
     }
 
     #[test]
@@ -3795,6 +5474,25 @@ mod singo_tests {
         assert!(serde_json::from_str::<Action>(r#"{"name":"download","arguments":{}}"#).is_err());
         assert!(serde_json::from_str::<Action>(r#"{"name":"add_songs","arguments":{"selection":[-1]}}"#).is_err());
         assert!(serde_json::from_str::<Action>(r#"{"name":"recommend_songs","arguments":{"extra":1}}"#).is_err());
+        let align: Action = serde_json::from_str(
+            r#"{"name":"align_song_media","arguments":{"query":"Right Here Waiting","mode":"replace_lyrics"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            align,
+            Action::AlignSongMedia {
+                query: Some(q),
+                mode: Some(m)
+            } if q == "Right Here Waiting" && m == "replace_lyrics"
+        ));
+        assert_eq!(
+            parse_deterministic_align_cmd("给 Right Here Waiting 换一个歌词版本"),
+            Some(("replace_lyrics", Some("Right Here Waiting".to_string())))
+        );
+        assert_eq!(
+            parse_deterministic_align_cmd("帮我听整首歌重新打歌词时间轴"),
+            Some(("retime", None))
+        );
     }
 
     #[test]
@@ -3834,6 +5532,7 @@ mod singo_tests {
         let songs = [
             serde_json::from_str(r#"{"id":"known","title":"Perfect","artist":"Ed Sheeran"}"#).unwrap(),
             serde_json::from_str(r#"{"id":"known2","title":"Stand by Me","artist":"Ben E. King"}"#).unwrap(),
+            serde_json::from_str(r#"{"id":"known3","title":"Hozier - Take Me To Church","artist":"Hozier"}"#).unwrap(),
         ];
         let history = [ChatTurn {
             question: "请推荐一首".into(),
@@ -3844,8 +5543,11 @@ mod singo_tests {
             level: Some("B1".into()), count: Some(2), fresh: true, slow: true, ..Default::default()
         };
         let result = recommend_from_catalog(&songs, &StudyLog::default(), &AppSettings::default(), &options, &history);
-        assert_eq!(result.suggested_queries, ["Passenger - Let Her Go"]);
-        assert!(result.reply.contains("只有 1 首"));
+        assert_eq!(result.suggested_queries[0], "Passenger - Let Her Go");
+        assert!(!result.suggested_queries.iter().any(|q| q.contains("Perfect") || q.contains("Stand by Me") || q.contains("Take Me")));
+        // Even with fresh=false, songs already in the library (including "Artist - Title" format) are never recommended
+        let non_fresh = recommend_from_catalog(&songs, &StudyLog::default(), &AppSettings::default(), &Recommendation { level: Some("C1".into()), fresh: false, ..Default::default() }, &[]);
+        assert!(!non_fresh.suggested_queries.iter().any(|q| q.to_lowercase().contains("take me to church")));
     }
 
     #[test]
@@ -3896,6 +5598,142 @@ mod singo_tests {
         ).unwrap();
         assert!(!song.has_timed_lyrics());
     }
+
+    #[test]
+    fn ui_safety_invariants_hold_against_os_and_task_manager_freezes() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let main_rs = std::fs::read_to_string(src_dir.join("main.rs")).unwrap();
+        assert!(
+            !main_rs.contains("fn is_lyrics_visible(app: &tauri::AppHandle) -> bool {\n    app.get_webview_window"),
+            "is_lyrics_visible must remain lock-free AtomicBool and never dispatch to UI thread"
+        );
+        let conf_raw = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"),
+        )
+        .unwrap();
+        let conf: serde_json::Value = serde_json::from_str(&conf_raw).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        for w in windows {
+            if w["label"].as_str() == Some("lyric-dock") {
+                assert_eq!(w["height"].as_u64(), Some(50));
+                assert_eq!(w["resizable"].as_bool(), Some(false));
+            }
+            if matches!(w["label"].as_str(), Some("lyrics" | "splash")) {
+                assert_eq!(
+                    w["alwaysOnTop"].as_bool(),
+                    Some(false),
+                    "Large card / splash windows must not force alwaysOnTop over Task Manager"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pkce_s256_matches_rfc7636_test_vector() {
+        // RFC 7636 Appendix B canonical S256 test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            pkce_s256_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn openrouter_model_picker_prefers_free_chat_model_for_zero_balance_keys() {
+        let models = vec![
+            "openai/gpt-4o-mini".to_string(),
+            "google/gemini-2.0-flash-exp:free".to_string(),
+            "deepseek/deepseek-chat".to_string(),
+        ];
+        assert_eq!(pick_preferred_model(&models, true), "google/gemini-2.0-flash-exp:free");
+        assert_eq!(pick_preferred_model(&models, false), "openai/gpt-4o-mini");
+    }
+
+    #[test]
+    fn unsupported_feature_and_missing_audio_actions_give_deterministic_guidance() {
+        let clean_dl = unsupported_feature_reply("下载在线音频", false);
+        assert!(clean_dl.reply.contains("开源纯净版"));
+        let unknown = unsupported_feature_reply("消除人声做伴奏", true);
+        assert!(unknown.reply.contains("消除人声做伴奏"));
+        assert!(unknown.reply.contains("不具备"));
+        assert_eq!(parse_deterministic_align_cmd("补齐全部缺失音频"), Some(("repair_all", None)));
+        assert_eq!(
+            parse_deterministic_align_cmd("给 Chandelier 下载音频"),
+            Some(("replace_audio", Some("Chandelier".to_string())))
+        );
+        let no_audio_plus = align_action_buttons("Chandelier", true, false);
+        assert_eq!(no_audio_plus[0].cmd, "给 Chandelier 下载音频");
+        assert!(align_action_buttons("Chandelier", false, false).is_empty());
+    }
+}
+
+/// Independent Win32 watchdog thread (never touches `Mutex<AppState>`).
+/// If SingLingo's UI thread ever stalls >10s, asynchronously demotes all SingLingo windows from
+/// `HWND_TOPMOST` (`SWP_ASYNCWINDOWPOS`) and kills stuck helper subprocesses without unhooking the AppBar.
+fn spawn_ui_watchdog(app: tauri::AppHandle) {
+    let hwnds: Vec<isize> = ["bot", "lyric-dock", "dock-tip", "lyrics"]
+        .into_iter()
+        .filter_map(|label| {
+            app.get_webview_window(label)
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize)
+        })
+        .collect();
+    if hwnds.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageTimeoutW, SetWindowPos, HWND_NOTOPMOST, SMTO_ABORTIFHUNG,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_NULL,
+        };
+        // Give WebView2 plenty of time to finish startup before probing.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let mut demoted = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let probe_hwnd = hwnds[0] as HWND;
+            let mut out: usize = 0;
+            let responsive = unsafe {
+                SendMessageTimeoutW(
+                    probe_hwnd,
+                    WM_NULL,
+                    0,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    10_000,
+                    &mut out,
+                ) != 0
+            };
+            if !responsive {
+                if !demoted {
+                    demoted = true;
+                    for &h in &hwnds {
+                        unsafe {
+                            SetWindowPos(
+                                h as HWND,
+                                HWND_NOTOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                            );
+                        }
+                    }
+                    for slot in [&ACTIVE_CLI_PID, &ACTIVE_ALIGN_PID] {
+                        let pid = slot.swap(0, Ordering::SeqCst);
+                        if pid != 0 {
+                            kill_process_tree(pid);
+                        }
+                    }
+                }
+            } else if demoted {
+                demoted = false;
+            }
+        }
+    });
 }
 
 fn main() {
@@ -3925,11 +5763,14 @@ fn main() {
                 .items(&[&i_bot, &i_lyr, &i_dock, &i_chat, &i_set, &i_play, &sep, &i_quit])
                 .build()?;
 
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            let mut tray_builder = TrayIconBuilder::new()
                 .tooltip("SingLingo · Singo 英语歌词伴学")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(false);
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle_bot" => {
                         window_preferences::toggle(app, "bot");
@@ -3954,7 +5795,7 @@ fn main() {
                     }
                     "toggle_play" => {
                         if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
-                            let mut st = st_m.lock().unwrap();
+                            let mut st = st_m.lock().unwrap_or_else(|e| e.into_inner());
                             st.paused_by_hover = false;
                             if st.audio.is_playing {
                                 st.audio.pause();
@@ -3969,27 +5810,7 @@ fn main() {
                         }
                     }
                     "quit" => {
-                        lyric_dock::release();
-                        window_preferences::save_bounds(app);
-                        let cli_pid = ACTIVE_CLI_PID.swap(0, std::sync::atomic::Ordering::SeqCst);
-                        if cli_pid != 0 {
-                            kill_process_tree(cli_pid);
-                        }
-                        if let Some(ai_m) = app.try_state::<Mutex<AiWorkerState>>() {
-                            if let Ok(mut ai) = ai_m.try_lock() {
-                                ai.stop();
-                            }
-                        }
-                        if let Some(st_m) = app.try_state::<Mutex<AppState>>() {
-                            if let Ok(mut st) = st_m.try_lock() {
-                                st.audio.close();
-                            }
-                        }
-                        app.exit(0);
-                        std::thread::spawn(|| {
-                            std::thread::sleep(std::time::Duration::from_millis(250));
-                            std::process::exit(0);
-                        });
+                        graceful_shutdown(app);
                     }
                     _ => {}
                 })
@@ -4006,12 +5827,13 @@ fn main() {
                 .build(app)?;
 
             window_preferences::setup(app.handle());
+            spawn_ui_watchdog(app.handle().clone());
             let app_ready = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(2400));
-                finish_splash_inner(&app_ready);
+                let h = app_ready.clone();
+                let _ = app_ready.run_on_main_thread(move || finish_splash_inner(&h));
             });
-            spawn_resume_incomplete_translations(app.handle().clone());
             spawn_global_media_keys(app.handle().clone());
             let app_upd = app.handle().clone();
             std::thread::spawn(move || {
@@ -4040,7 +5862,9 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if window.label() == lyric_dock::LABEL {
-                    let _ = set_lyric_dock(window.app_handle().clone(), None);
+                    let _ = lyric_dock::set_mode(window.app_handle(), None);
+                    window_preferences::set_visible(window.app_handle(), "lyrics", true);
+                    let _ = window.app_handle().emit("switch-card-tab", "lyrics");
                 } else {
                     window_preferences::set_visible(window.app_handle(), window.label(), false);
                 }
@@ -4049,6 +5873,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             finish_splash,
             get_songs,
+            get_song_lines,
             get_library_overview,
             retranslate_song,
             retranslate_all_songs,
@@ -4059,6 +5884,10 @@ fn main() {
             get_state,
             get_lyric_dock_state,
             set_lyric_dock,
+            move_lyric_dock_to_cursor,
+            cycle_lyric_dock_screen,
+            start_lyric_dock_drag,
+            get_monitor_count,
             load_song,
             toggle_play,
             pause_for_hover,
@@ -4066,6 +5895,7 @@ fn main() {
             seek_ms,
             seek_line,
             adjust_lyric_timing,
+            shift_lyric_offset,
             auto_sync_lyric_timing,
             prev_line,
             next_line,
@@ -4078,11 +5908,12 @@ fn main() {
             lookup_word,
             lookup_word_ai,
             singo_capability,
-            is_offline_ai_ready,
-            install_offline_ai_model,
             discover_api_models,
             test_api_connection,
+            open_external_url,
+            start_openrouter_oauth,
             get_env_status,
+            install_plus_pack_bytes,
             check_app_update,
             download_and_run_update,
             import_local_song_bytes,
@@ -4107,6 +5938,9 @@ fn main() {
             save_settings,
             save_placement_level,
             get_quiz_question,
+            trigger_manual_quiz,
+            play_quiz_snippet,
+            complete_match_quiz,
             show_quiz_window,
             get_level_advice,
             answer_quiz,

@@ -1,15 +1,18 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::loudness::Loudness;
+use crate::stretch::{self, TempoSource};
 
 /// Read a media file's duration without decoding it fully.
-/// Used as a fallback when the streaming decoder cannot report total length
+/// Fallback for when the streaming decoder cannot report total length
 /// (e.g. headerless VBR MP3).
 fn probe_duration_ms(path: &Path) -> u64 {
     use lofty::file::AudioFile;
@@ -19,9 +22,27 @@ fn probe_duration_ms(path: &Path) -> u64 {
     }
 }
 
-fn open_decoder(path: &str) -> Option<Decoder<BufReader<File>>> {
+/// Open `path`, wrap it in the pitch-preserving tempo source, and report the
+/// track length in ms. `tempo_ctl` / `media` are shared with the caller so it
+/// can drive speed live and read the media position.
+fn build_source(
+    path: &str,
+    tempo_ctl: &Arc<AtomicU64>,
+    media: &Arc<AtomicU64>,
+) -> Option<(TempoSource, u64, u32)> {
     let file = File::open(path).ok()?;
-    Decoder::new(BufReader::new(file)).ok()
+    let decoder = Decoder::new(BufReader::new(file)).ok()?;
+    let sample_rate = decoder.sample_rate();
+    let channels = decoder.channels();
+    let len_ms = decoder
+        .total_duration()
+        .map(|d| d.as_millis() as u64)
+        .filter(|&ms| ms > 0)
+        .unwrap_or_else(|| probe_duration_ms(Path::new(path)));
+    media.store(0, Ordering::Relaxed);
+    let inner: Box<dyn Source<Item = f32> + Send> = Box::new(decoder.convert_samples::<f32>());
+    let src = TempoSource::new(inner, channels, sample_rate, tempo_ctl.clone(), media.clone());
+    Some((src, len_ms, sample_rate))
 }
 
 enum AudioOp {
@@ -53,20 +74,20 @@ enum AudioOp {
 
 /// Background audio thread. Owns the cpal/WASAPI output stream and the active
 /// sink; all audio control runs here so the non-Send `OutputStream` never
-/// crosses a thread boundary. This replaces the legacy MCI (`mpegvideo`,
-/// DirectShow) backend, whose renderer glitched when feeding high-latency
-/// Bluetooth endpoints.
+/// crosses a thread boundary. Replaces the legacy MCI (`mpegvideo`, DirectShow)
+/// backend, whose renderer glitched when feeding high-latency Bluetooth
+/// endpoints. Tempo is pitch-preserving via `TempoSource`.
 fn spawn_audio_worker() -> Sender<AudioOp> {
     let (tx, rx) = mpsc::channel::<AudioOp>();
     std::thread::spawn(move || {
-        // If the output device is unavailable, keep draining the queue so the
-        // UI stays responsive; audio ops simply become no-ops.
         let stream: Option<(OutputStream, OutputStreamHandle)> = OutputStream::try_default().ok();
         let handle = stream.as_ref().map(|(_, h)| h.clone());
         let mut sink: Option<Sink> = None;
         let mut path: Option<String> = None;
         let mut cur_volume: f32 = 0.8;
-        let mut cur_speed: f32 = 1.0;
+        let tempo_ctl: Arc<AtomicU64> = Arc::new(AtomicU64::new(stretch::tempo_to_bits(1.0)));
+        let media: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        let mut sample_rate: u32 = 44_100;
         let mut pending: Option<AudioOp> = None;
 
         loop {
@@ -80,7 +101,7 @@ fn spawn_audio_worker() -> Sender<AudioOp> {
             match op {
                 AudioOp::Open { path: p, volume, speed, reply } => {
                     cur_volume = volume;
-                    cur_speed = speed;
+                    tempo_ctl.store(stretch::tempo_to_bits(f64::from(speed).max(0.1)), Ordering::Relaxed);
                     if let Some(old) = sink.take() {
                         old.stop();
                     }
@@ -88,47 +109,42 @@ fn spawn_audio_worker() -> Sender<AudioOp> {
                         let _ = reply.send((false, 0));
                         continue;
                     };
-                    let Some(decoder) = open_decoder(&p) else {
-                        let _ = reply.send((false, 0));
-                        continue;
-                    };
-                    let len_ms = decoder
-                        .total_duration()
-                        .map(|d| d.as_millis() as u64)
-                        .filter(|&ms| ms > 0)
-                        .unwrap_or_else(|| probe_duration_ms(Path::new(&p)));
-                    let new_sink = match Sink::try_new(handle) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            let _ = reply.send((false, 0));
-                            continue;
+                    match build_source(&p, &tempo_ctl, &media) {
+                        Some((src, len_ms, sr)) => {
+                            let new_sink = match Sink::try_new(handle) {
+                                Ok(s) => s,
+                                Err(_) => {
+                                    let _ = reply.send((false, 0));
+                                    continue;
+                                }
+                            };
+                            // Stay paused until an explicit Play.
+                            new_sink.pause();
+                            new_sink.set_volume(volume);
+                            new_sink.append(src);
+                            sink = Some(new_sink);
+                            path = Some(p);
+                            sample_rate = sr;
+                            let _ = reply.send((true, len_ms));
                         }
-                    };
-                    // Stay paused until an explicit Play; a paused sink will not
-                    // start the appended source.
-                    new_sink.pause();
-                    new_sink.set_volume(volume);
-                    new_sink.set_speed(speed);
-                    new_sink.append(decoder);
-                    sink = Some(new_sink);
-                    path = Some(p);
-                    let _ = reply.send((true, len_ms));
+                        None => {
+                            let _ = reply.send((false, 0));
+                        }
+                    }
                 }
                 AudioOp::Play { from_ms, reply } => {
-                    let Some(s) = sink.as_ref() else {
-                        let _ = reply.send(false);
-                        continue;
-                    };
-                    // If the sink already drained (track ended), rebuild it so we
-                    // can play again from the requested position.
-                    if s.empty() {
+                    // Rebuild a drained sink (track ended) so we can play again.
+                    let drained = sink.as_ref().map(|s| s.empty()).unwrap_or(true);
+                    if drained {
                         if let (Some(handle), Some(p)) = (handle.as_ref(), path.as_ref()) {
-                            if let (Ok(news), Some(dec)) = (Sink::try_new(handle), open_decoder(p)) {
-                                news.pause();
-                                news.set_volume(cur_volume);
-                                news.set_speed(cur_speed);
-                                news.append(dec);
-                                sink = Some(news);
+                            if let Some((src, _len, sr)) = build_source(p, &tempo_ctl, &media) {
+                                if let Ok(news) = Sink::try_new(handle) {
+                                    news.pause();
+                                    news.set_volume(cur_volume);
+                                    news.append(src);
+                                    sample_rate = sr;
+                                    sink = Some(news);
+                                }
                             }
                         }
                     }
@@ -156,7 +172,6 @@ fn spawn_audio_worker() -> Sender<AudioOp> {
                     }
                 }
                 AudioOp::Seek { mut ms, mut playing, mut reply } => {
-                    // Coalesce rapid queued seeks so we never build up a backlog.
                     while let Ok(next_op) = rx.try_recv() {
                         match next_op {
                             AudioOp::Seek { ms: nms, playing: npl, reply: nrep } => {
@@ -198,13 +213,15 @@ fn spawn_audio_worker() -> Sender<AudioOp> {
                     }
                 }
                 AudioOp::SetSpeed(speed) => {
-                    cur_speed = speed;
-                    if let Some(s) = sink.as_ref() {
-                        s.set_speed(speed);
-                    }
+                    tempo_ctl.store(stretch::tempo_to_bits(f64::from(speed).max(0.1)), Ordering::Relaxed);
                 }
                 AudioOp::PositionMs(reply) => {
-                    let pos = sink.as_ref().map(|s| s.get_pos().as_millis() as u64).unwrap_or(0);
+                    let frames = media.load(Ordering::Relaxed);
+                    let pos = if sample_rate > 0 {
+                        frames.saturating_mul(1000) / u64::from(sample_rate)
+                    } else {
+                        0
+                    };
                     let _ = reply.send(pos);
                 }
                 AudioOp::IsStopped(reply) => {
@@ -428,7 +445,7 @@ impl WinAudio {
         self.current_clock_ms()
     }
 
-    /// Re-anchor the in-memory clock against the real output position every
+    /// Re-anchor the in-memory clock against the real decoded position every
     /// ~2.5s so lyrics never drift. (Name kept for call-site compatibility.)
     pub fn sync_clock_from_mci(&mut self) {
         if !self.loaded || !self.is_playing || self.in_seek_grace(1200) {
@@ -445,7 +462,7 @@ impl WinAudio {
                 return;
             }
             let clock_pos = self.current_clock_ms();
-            if real_pos.abs_diff(clock_pos) > 150 {
+            if real_pos.abs_diff(clock_pos) > 250 {
                 self.anchor_ms = if self.length_ms > 0 { real_pos.min(self.length_ms) } else { real_pos };
                 self.anchor_at = Some(std::time::Instant::now());
             }
@@ -456,7 +473,6 @@ impl WinAudio {
         if !self.loaded || self.is_paused || !self.is_playing || self.in_seek_grace(1200) {
             return !self.is_paused && !self.is_playing;
         }
-        // Only query near the end of the track to avoid mid-song false-positives.
         if self.length_ms > 0 && self.current_clock_ms().saturating_add(800) < self.length_ms {
             return false;
         }
