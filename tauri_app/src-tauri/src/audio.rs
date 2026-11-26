@@ -1,38 +1,34 @@
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::loudness::Loudness;
 
-#[link(name = "winmm")]
-extern "system" {
-    fn mciSendStringW(
-        lpszCommand: *const u16,
-        lpszReturnString: *mut u16,
-        cchReturn: u32,
-        hwndCallback: isize,
-    ) -> u32;
+/// Read a media file's duration without decoding it fully.
+/// Used as a fallback when the streaming decoder cannot report total length
+/// (e.g. headerless VBR MP3).
+fn probe_duration_ms(path: &Path) -> u64 {
+    use lofty::file::AudioFile;
+    match lofty::read_from_path(path) {
+        Ok(f) => f.properties().duration().as_millis() as u64,
+        Err(_) => 0,
+    }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+fn open_decoder(path: &str) -> Option<Decoder<BufReader<File>>> {
+    let file = File::open(path).ok()?;
+    Decoder::new(BufReader::new(file)).ok()
 }
 
-fn mci_raw(cmd: &str) -> (u32, String) {
-    let wcmd = to_wide(cmd);
-    let mut buf = [0u16; 256];
-    let err = unsafe { mciSendStringW(wcmd.as_ptr(), buf.as_mut_ptr(), 255, 0) };
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    let out = String::from_utf16_lossy(&buf[..len]);
-    (err, out)
-}
-
-enum MciOp {
+enum AudioOp {
     Open {
         path: String,
-        vol_mci: u32,
-        speed_mci: u32,
+        volume: f32,
+        speed: f32,
         reply: Sender<(bool, u64)>,
     },
     Play {
@@ -48,18 +44,31 @@ enum MciOp {
         playing: bool,
         reply: Sender<bool>,
     },
-    SetVolume(u32),
-    SetSpeed(u32),
+    SetVolume(f32),
+    SetSpeed(f32),
     PositionMs(Sender<u64>),
     IsStopped(Sender<bool>),
     Close,
 }
 
-fn spawn_mci_worker() -> Sender<MciOp> {
-    let (tx, rx) = mpsc::channel::<MciOp>();
+/// Background audio thread. Owns the cpal/WASAPI output stream and the active
+/// sink; all audio control runs here so the non-Send `OutputStream` never
+/// crosses a thread boundary. This replaces the legacy MCI (`mpegvideo`,
+/// DirectShow) backend, whose renderer glitched when feeding high-latency
+/// Bluetooth endpoints.
+fn spawn_audio_worker() -> Sender<AudioOp> {
+    let (tx, rx) = mpsc::channel::<AudioOp>();
     std::thread::spawn(move || {
-        const ALIAS: &str = "songenglish_mci";
-        let mut pending: Option<MciOp> = None;
+        // If the output device is unavailable, keep draining the queue so the
+        // UI stays responsive; audio ops simply become no-ops.
+        let stream: Option<(OutputStream, OutputStreamHandle)> = OutputStream::try_default().ok();
+        let handle = stream.as_ref().map(|(_, h)| h.clone());
+        let mut sink: Option<Sink> = None;
+        let mut path: Option<String> = None;
+        let mut cur_volume: f32 = 0.8;
+        let mut cur_speed: f32 = 1.0;
+        let mut pending: Option<AudioOp> = None;
+
         loop {
             let op = match pending.take() {
                 Some(p) => p,
@@ -69,42 +78,88 @@ fn spawn_mci_worker() -> Sender<MciOp> {
                 },
             };
             match op {
-                MciOp::Open { path, vol_mci, speed_mci, reply } => {
-                    let _ = mci_raw(&format!("stop {ALIAS}"));
-                    let _ = mci_raw(&format!("close {ALIAS}"));
-                    let _ = mci_raw("close all");
-                    let (err, _) = mci_raw(&format!("open \"{path}\" type mpegvideo alias {ALIAS}"));
-                    if err != 0 {
+                AudioOp::Open { path: p, volume, speed, reply } => {
+                    cur_volume = volume;
+                    cur_speed = speed;
+                    if let Some(old) = sink.take() {
+                        old.stop();
+                    }
+                    let Some(handle) = handle.as_ref() else {
                         let _ = reply.send((false, 0));
                         continue;
-                    }
-                    let _ = mci_raw(&format!("set {ALIAS} time format milliseconds"));
-                    let _ = mci_raw(&format!("setaudio {ALIAS} volume to {vol_mci}"));
-                    let _ = mci_raw(&format!("set {ALIAS} speed {speed_mci}"));
-                    let (_, len_s) = mci_raw(&format!("status {ALIAS} length"));
-                    let len = len_s.trim().parse::<u64>().unwrap_or(0);
-                    let _ = reply.send((true, len));
-                }
-                MciOp::Play { from_ms, reply } => {
-                    let (err, _) = if let Some(ms) = from_ms {
-                        mci_raw(&format!("play {ALIAS} from {ms}"))
-                    } else {
-                        mci_raw(&format!("play {ALIAS}"))
                     };
-                    let _ = reply.send(err == 0);
+                    let Some(decoder) = open_decoder(&p) else {
+                        let _ = reply.send((false, 0));
+                        continue;
+                    };
+                    let len_ms = decoder
+                        .total_duration()
+                        .map(|d| d.as_millis() as u64)
+                        .filter(|&ms| ms > 0)
+                        .unwrap_or_else(|| probe_duration_ms(Path::new(&p)));
+                    let new_sink = match Sink::try_new(handle) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let _ = reply.send((false, 0));
+                            continue;
+                        }
+                    };
+                    // Stay paused until an explicit Play; a paused sink will not
+                    // start the appended source.
+                    new_sink.pause();
+                    new_sink.set_volume(volume);
+                    new_sink.set_speed(speed);
+                    new_sink.append(decoder);
+                    sink = Some(new_sink);
+                    path = Some(p);
+                    let _ = reply.send((true, len_ms));
                 }
-                MciOp::Pause => {
-                    let _ = mci_raw(&format!("pause {ALIAS}"));
+                AudioOp::Play { from_ms, reply } => {
+                    let Some(s) = sink.as_ref() else {
+                        let _ = reply.send(false);
+                        continue;
+                    };
+                    // If the sink already drained (track ended), rebuild it so we
+                    // can play again from the requested position.
+                    if s.empty() {
+                        if let (Some(handle), Some(p)) = (handle.as_ref(), path.as_ref()) {
+                            if let (Ok(news), Some(dec)) = (Sink::try_new(handle), open_decoder(p)) {
+                                news.pause();
+                                news.set_volume(cur_volume);
+                                news.set_speed(cur_speed);
+                                news.append(dec);
+                                sink = Some(news);
+                            }
+                        }
+                    }
+                    let Some(s) = sink.as_ref() else {
+                        let _ = reply.send(false);
+                        continue;
+                    };
+                    if let Some(ms) = from_ms {
+                        let _ = s.try_seek(Duration::from_millis(ms));
+                    }
+                    s.play();
+                    let _ = reply.send(true);
                 }
-                MciOp::Resume { reply } => {
-                    let (err, _) = mci_raw(&format!("resume {ALIAS}"));
-                    let _ = reply.send(err == 0);
+                AudioOp::Pause => {
+                    if let Some(s) = sink.as_ref() {
+                        s.pause();
+                    }
                 }
-                MciOp::Seek { mut ms, mut playing, mut reply } => {
-                    // Coalesce rapid queued seeks so MCI never builds up a lag backlog
+                AudioOp::Resume { reply } => {
+                    if let Some(s) = sink.as_ref() {
+                        s.play();
+                        let _ = reply.send(true);
+                    } else {
+                        let _ = reply.send(false);
+                    }
+                }
+                AudioOp::Seek { mut ms, mut playing, mut reply } => {
+                    // Coalesce rapid queued seeks so we never build up a backlog.
                     while let Ok(next_op) = rx.try_recv() {
                         match next_op {
-                            MciOp::Seek { ms: nms, playing: npl, reply: nrep } => {
+                            AudioOp::Seek { ms: nms, playing: npl, reply: nrep } => {
                                 let _ = reply.send(true);
                                 ms = nms;
                                 playing = npl;
@@ -116,41 +171,51 @@ fn spawn_mci_worker() -> Sender<MciOp> {
                             }
                         }
                     }
-                    let (err, _) = if playing {
-                        mci_raw(&format!("play {ALIAS} from {ms}"))
+                    let ok = if let Some(s) = sink.as_ref() {
+                        let r = s.try_seek(Duration::from_millis(ms)).is_ok();
+                        if playing {
+                            s.play();
+                        }
+                        r
                     } else {
-                        mci_raw(&format!("seek {ALIAS} to {ms}"))
+                        false
                     };
-                    let _ = reply.send(err == 0);
+                    let _ = reply.send(ok);
                 }
-                MciOp::SetVolume(mut vol_mci) => {
+                AudioOp::SetVolume(mut vol) => {
                     while let Ok(next_op) = rx.try_recv() {
                         match next_op {
-                            MciOp::SetVolume(v) => vol_mci = v,
+                            AudioOp::SetVolume(v) => vol = v,
                             other => {
                                 pending = Some(other);
                                 break;
                             }
                         }
                     }
-                    let _ = mci_raw(&format!("setaudio {ALIAS} volume to {vol_mci}"));
+                    cur_volume = vol;
+                    if let Some(s) = sink.as_ref() {
+                        s.set_volume(vol);
+                    }
                 }
-                MciOp::SetSpeed(speed_mci) => {
-                    let _ = mci_raw(&format!("set {ALIAS} speed {speed_mci}"));
+                AudioOp::SetSpeed(speed) => {
+                    cur_speed = speed;
+                    if let Some(s) = sink.as_ref() {
+                        s.set_speed(speed);
+                    }
                 }
-                MciOp::PositionMs(reply) => {
-                    let (err, s) = mci_raw(&format!("status {ALIAS} position"));
-                    let pos = if err == 0 { s.trim().parse::<u64>().unwrap_or(0) } else { 0 };
+                AudioOp::PositionMs(reply) => {
+                    let pos = sink.as_ref().map(|s| s.get_pos().as_millis() as u64).unwrap_or(0);
                     let _ = reply.send(pos);
                 }
-                MciOp::IsStopped(reply) => {
-                    let (err, s) = mci_raw(&format!("status {ALIAS} mode"));
-                    let _ = reply.send(err == 0 && s.trim().eq_ignore_ascii_case("stopped"));
+                AudioOp::IsStopped(reply) => {
+                    let stopped = sink.as_ref().map(|s| s.empty()).unwrap_or(true);
+                    let _ = reply.send(stopped);
                 }
-                MciOp::Close => {
-                    let _ = mci_raw(&format!("stop {ALIAS}"));
-                    let _ = mci_raw(&format!("close {ALIAS}"));
-                    let _ = mci_raw("close all");
+                AudioOp::Close => {
+                    if let Some(s) = sink.take() {
+                        s.stop();
+                    }
+                    path = None;
                 }
             }
         }
@@ -159,7 +224,7 @@ fn spawn_mci_worker() -> Sender<MciOp> {
 }
 
 pub struct WinAudio {
-    worker: Sender<MciOp>,
+    worker: Sender<AudioOp>,
     loaded: bool,
     loaded_path: Option<PathBuf>,
     pub loudness: Loudness,
@@ -171,7 +236,7 @@ pub struct WinAudio {
     pub speed: f32,
     anchor_ms: u64,
     anchor_at: Option<std::time::Instant>,
-    last_mci_sync: Option<std::time::Instant>,
+    last_sync: Option<std::time::Instant>,
     last_seek_at: Option<std::time::Instant>,
     last_seek_ms: u64,
 }
@@ -179,7 +244,7 @@ pub struct WinAudio {
 impl WinAudio {
     pub fn new(media_dir: &Path) -> Self {
         Self {
-            worker: spawn_mci_worker(),
+            worker: spawn_audio_worker(),
             loaded: false,
             loaded_path: None,
             loudness: Loudness::new(media_dir),
@@ -191,7 +256,7 @@ impl WinAudio {
             speed: 1.0,
             anchor_ms: 0,
             anchor_at: None,
-            last_mci_sync: None,
+            last_sync: None,
             last_seek_at: None,
             last_seek_ms: 0,
         }
@@ -211,8 +276,12 @@ impl WinAudio {
         if self.length_ms > 0 { pos.min(self.length_ms) } else { pos }
     }
 
-    fn vol_mci(&self) -> u32 {
-        (f64::from(self.volume * 10) * self.track_gain).round().min(1000.0) as u32
+    /// Linear volume for rodio: `1.0` == original level. Matches the old MCI
+    /// behaviour of attenuating by the measured loudness gain without ever
+    /// amplifying past 100% (so no added clipping).
+    fn volume_linear(&self) -> f32 {
+        let scaled = (f64::from(self.volume) / 100.0) * self.track_gain;
+        scaled.clamp(0.0, 1.0) as f32
     }
 
     pub fn load(&mut self, path: &Path) -> bool {
@@ -226,13 +295,13 @@ impl WinAudio {
         self.track_gain = self.loudness.gain(path);
         self.loudness.prepare(path, true);
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::Open {
+        let _ = self.worker.send(AudioOp::Open {
             path: clean,
-            vol_mci: self.vol_mci(),
-            speed_mci: (self.speed * 1000.0) as u32,
+            volume: self.volume_linear(),
+            speed: self.speed,
             reply: tx,
         });
-        let (ok, len_ms) = rx.recv().unwrap_or((false, 0));
+        let (ok, len_ms) = rx.recv_timeout(std::time::Duration::from_millis(3000)).unwrap_or((false, 0));
         if !ok {
             return false;
         }
@@ -249,7 +318,7 @@ impl WinAudio {
         if !self.is_playing && !self.is_paused {
             if let Some(path) = &self.loaded_path {
                 self.track_gain = self.loudness.gain(path);
-                let _ = self.worker.send(MciOp::SetVolume(self.vol_mci()));
+                let _ = self.worker.send(AudioOp::SetVolume(self.volume_linear()));
             }
         }
         let start_ms = from_ms.map(|ms| if self.length_ms > 0 { ms.min(self.length_ms) } else { ms });
@@ -258,8 +327,8 @@ impl WinAudio {
             self.last_seek_ms = ms;
         }
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::Play { from_ms: start_ms, reply: tx });
-        if rx.recv().unwrap_or(false) {
+        let _ = self.worker.send(AudioOp::Play { from_ms: start_ms, reply: tx });
+        if rx.recv_timeout(std::time::Duration::from_millis(600)).unwrap_or(false) {
             self.anchor_ms = start_ms.unwrap_or_else(|| if self.is_paused { self.anchor_ms } else { 0 });
             self.anchor_at = Some(std::time::Instant::now());
             self.is_playing = true;
@@ -273,7 +342,7 @@ impl WinAudio {
         }
         self.anchor_ms = self.current_clock_ms();
         self.anchor_at = None;
-        let _ = self.worker.send(MciOp::Pause);
+        let _ = self.worker.send(AudioOp::Pause);
         self.is_playing = false;
         self.is_paused = true;
     }
@@ -287,8 +356,8 @@ impl WinAudio {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::Resume { reply: tx });
-        if rx.recv().unwrap_or(false) {
+        let _ = self.worker.send(AudioOp::Resume { reply: tx });
+        if rx.recv_timeout(std::time::Duration::from_millis(600)).unwrap_or(false) {
             self.anchor_at = Some(std::time::Instant::now());
             self.is_playing = true;
             self.is_paused = false;
@@ -305,12 +374,12 @@ impl WinAudio {
         self.anchor_ms = clamped;
         self.anchor_at = if self.is_playing { Some(std::time::Instant::now()) } else { None };
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::Seek {
+        let _ = self.worker.send(AudioOp::Seek {
             ms: clamped,
             playing: self.is_playing,
             reply: tx,
         });
-        rx.recv().unwrap_or(false)
+        rx.recv_timeout(std::time::Duration::from_millis(500)).unwrap_or(false)
     }
 
     /// Seek to `ms` and ensure playback is running immediately (used when releasing a drag/scrub).
@@ -334,7 +403,7 @@ impl WinAudio {
     pub fn set_volume(&mut self, vol: u32) {
         self.volume = vol.min(100);
         if self.loaded {
-            let _ = self.worker.send(MciOp::SetVolume(self.vol_mci()));
+            let _ = self.worker.send(AudioOp::SetVolume(self.volume_linear()));
         }
     }
 
@@ -345,7 +414,7 @@ impl WinAudio {
         }
         self.speed = spd;
         if self.loaded {
-            let _ = self.worker.send(MciOp::SetSpeed((spd * 1000.0) as u32));
+            let _ = self.worker.send(AudioOp::SetSpeed(spd));
         }
     }
 
@@ -359,21 +428,25 @@ impl WinAudio {
         self.current_clock_ms()
     }
 
-    /// Re-anchor the in-memory clock against real MCI output every ~2.5s so lyrics never drift.
+    /// Re-anchor the in-memory clock against the real output position every
+    /// ~2.5s so lyrics never drift. (Name kept for call-site compatibility.)
     pub fn sync_clock_from_mci(&mut self) {
         if !self.loaded || !self.is_playing || self.in_seek_grace(1200) {
             return;
         }
-        if self.last_mci_sync.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500)) {
+        if self.last_sync.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500)) {
             return;
         }
-        self.last_mci_sync = Some(std::time::Instant::now());
+        self.last_sync = Some(std::time::Instant::now());
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::PositionMs(tx));
-        if let Ok(mci_pos) = rx.recv() {
+        let _ = self.worker.send(AudioOp::PositionMs(tx));
+        if let Ok(real_pos) = rx.recv_timeout(std::time::Duration::from_millis(150)) {
+            if real_pos == 0 {
+                return;
+            }
             let clock_pos = self.current_clock_ms();
-            if mci_pos.abs_diff(clock_pos) > 100 {
-                self.anchor_ms = if self.length_ms > 0 { mci_pos.min(self.length_ms) } else { mci_pos };
+            if real_pos.abs_diff(clock_pos) > 150 {
+                self.anchor_ms = if self.length_ms > 0 { real_pos.min(self.length_ms) } else { real_pos };
                 self.anchor_at = Some(std::time::Instant::now());
             }
         }
@@ -383,17 +456,17 @@ impl WinAudio {
         if !self.loaded || self.is_paused || !self.is_playing || self.in_seek_grace(1200) {
             return !self.is_paused && !self.is_playing;
         }
-        // Only query MCI near the end of the track to avoid periodic VBR seek false-positives and poll blocking
+        // Only query near the end of the track to avoid mid-song false-positives.
         if self.length_ms > 0 && self.current_clock_ms().saturating_add(800) < self.length_ms {
             return false;
         }
         let (tx, rx) = mpsc::channel();
-        let _ = self.worker.send(MciOp::IsStopped(tx));
-        rx.recv().unwrap_or(true)
+        let _ = self.worker.send(AudioOp::IsStopped(tx));
+        rx.recv_timeout(std::time::Duration::from_millis(150)).unwrap_or(false)
     }
 
     pub fn close(&mut self) {
-        let _ = self.worker.send(MciOp::Close);
+        let _ = self.worker.send(AudioOp::Close);
         self.loaded = false;
         self.loaded_path = None;
         self.length_ms = 0;
