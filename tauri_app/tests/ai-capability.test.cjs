@@ -221,7 +221,7 @@ test("the lyrics button displays a pending explanation inline for the captured l
     return { reply: "整句意思、词语与搭配、句子结构" };
   });
   assert.match(html, /id="lyricExplain"[^>]* disabled>/);
-  run(`currentAiMode = "advanced"; showAiStatus("conversation");
+  run(`currentAiMode = "api"; showAiStatus("conversation");
       songs = [{ id: "song-123", analysis: { lines: [{ raw_text: "First line" }, { raw_text: "Second line" }] } }];
       state.active_line_idx = 1; updateLyricHelpActions();`);
   const button = element("lyricExplain");
@@ -231,7 +231,7 @@ test("the lyrics button displays a pending explanation inline for the captured l
   assert.match(element("lyricDetailText").textContent, /Second line.*正在讲解/s);
   run("state.active_line_idx = 0");
   await request;
-  assert.deepEqual(calls, [{ songId: "song-123", lineIdx: 1, aiMode: "advanced" }]);
+  assert.deepEqual(calls, [{ songId: "song-123", lineIdx: 1, aiMode: "api" }]);
   assert.equal(run("activeTab"), "lyrics");
   assert.match(element("lyricDetailText").textContent, /整句意思/);
 });

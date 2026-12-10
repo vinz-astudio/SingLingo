@@ -3488,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "song_english_tauri"
-version = "0.2.0"
+version = "1.0.1"
 dependencies = [
  "lofty",
  "rodio",
@@ -3497,6 +3497,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "ureq",
+ "windows 0.54.0",
  "windows-sys 0.61.2",
  "wsola",
 ]

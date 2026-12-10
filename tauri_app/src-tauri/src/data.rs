@@ -121,7 +121,7 @@ impl SongAnalysis {
         }
         let breakdown = LEVELS.iter().zip(counts).filter(|(_, count)| *count > 0)
             .map(|(level, count)| format!("{level} {count}")).collect::<Vec<_>>().join("、");
-        let mut explanation = format!("按本地 Oxford 5000 词表统计，重复词按词元只计一次。\n已分级 {known} 个，未分级 {unknown} 个。");
+        let mut explanation = format!("按本地 CEFR 核心词表统计，重复词按词元只计一次。\n已分级 {known} 个，未分级 {unknown} 个。");
         if !breakdown.is_empty() {
             explanation.push_str(&format!("\n分布：{breakdown}。"));
         }
@@ -290,33 +290,52 @@ pub struct DictionaryStore {
 impl DictionaryStore {
     pub fn load(data_dir: &Path) -> Self {
         let mut oxford = HashMap::new();
-        let ox_path = data_dir.join("oxford_5000.json");
-        if let Ok(raw) = fs::read_to_string(&ox_path) {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, OxfordRaw>>(&raw) {
-                for item in map.into_values() {
-                    let w = item.word.trim().to_lowercase();
-                    let cefr = item.cefr.trim().to_uppercase();
-                    if !w.is_empty() && oxford.get(&w).is_none_or(|old: &DictEntry| {
-                        level_rank(&cefr).unwrap_or(usize::MAX) < level_rank(&old.cefr).unwrap_or(usize::MAX)
-                    }) {
-                        let phon = if !item.phon_n_am.is_empty() {
-                            item.phon_n_am
-                        } else {
-                            item.phon_br
-                        };
-                        oxford.insert(
-                            w.clone(),
-                            DictEntry {
-                                word: w,
-                                cefr,
-                                phonetic: phon,
-                                zh_explain: String::new(),
-                                definition: item.definition,
-                                source: "Oxford5000".into(),
-                            },
-                        );
-                    }
+        let plus_vocab = data_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|root| root.join("addons").join("plus_pack").join("oxford_5000.json"));
+        let candidates: Vec<(PathBuf, &'static str)> = plus_vocab
+            .into_iter()
+            .map(|p| (p, "Oxford5000"))
+            .chain([
+                (data_dir.join("oxford_5000.json"), "Oxford5000"),
+                (data_dir.join("cefr_vocab.json"), "CEFRCore"),
+            ])
+            .collect();
+
+        for (ox_path, src_label) in candidates {
+            let Ok(raw) = fs::read_to_string(&ox_path) else {
+                continue;
+            };
+            let Ok(map) = serde_json::from_str::<HashMap<String, OxfordRaw>>(&raw) else {
+                continue;
+            };
+            for item in map.into_values() {
+                let w = item.word.trim().to_lowercase();
+                let cefr = item.cefr.trim().to_uppercase();
+                if !w.is_empty() && oxford.get(&w).is_none_or(|old: &DictEntry| {
+                    level_rank(&cefr).unwrap_or(usize::MAX) < level_rank(&old.cefr).unwrap_or(usize::MAX)
+                }) {
+                    let phon = if !item.phon_n_am.is_empty() {
+                        item.phon_n_am
+                    } else {
+                        item.phon_br
+                    };
+                    oxford.insert(
+                        w.clone(),
+                        DictEntry {
+                            word: w,
+                            cefr,
+                            phonetic: phon,
+                            zh_explain: String::new(),
+                            definition: item.definition,
+                            source: src_label.into(),
+                        },
+                    );
                 }
+            }
+            if !oxford.is_empty() {
+                break;
             }
         }
 
@@ -714,6 +733,8 @@ pub struct AppSettings {
     pub lyric_dock: Option<crate::lyric_dock::Edge>,
     #[serde(default)]
     pub last_lyric_dock_edge: crate::lyric_dock::Edge,
+    #[serde(default)]
+    pub lyric_dock_monitor: Option<[i32; 2]>,
 }
 
 fn default_loop_mode() -> String {
@@ -763,6 +784,7 @@ impl Default for AppSettings {
             lyric_offsets_ms: BTreeMap::new(),
             lyric_dock: None,
             last_lyric_dock_edge: Default::default(),
+            lyric_dock_monitor: None,
         }
     }
 }
@@ -774,7 +796,7 @@ impl AppSettings {
             .ok()
             .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
             .unwrap_or_default();
-        if !matches!(settings.ai_mode.as_str(), "off" | "advanced" | "api") {
+        if !matches!(settings.ai_mode.as_str(), "off" | "api") {
             settings.ai_mode = default_ai_mode();
         }
         if !matches!(settings.loop_mode.as_str(), "list" | "shuffle" | "single" | "sentence") {
@@ -870,30 +892,341 @@ fn profile_advice_requires_multiple_distinct_recent_quiz_results() {
     assert!(ielts_advice("7.2").is_none());
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuizMatchPair {
+    pub word: String,
+    pub zh: String,
+    pub lemma: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct QuizQuestion {
+    pub kind: String, // "meaning" | "cloze" | "match"
     pub word: String,
     pub phonetic: String,
     pub song: String,
     pub options: Vec<String>,
     pub correct_idx: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloze_sentence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloze_translation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_song_idx: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_start_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_end_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<QuizMatchPair>,
     #[serde(skip_serializing)]
     pub lemma: String,
 }
 
+fn mask_word_in_line(line: &str, target: &str) -> Option<String> {
+    if target.trim().is_empty() {
+        return None;
+    }
+    let low_line = line.to_ascii_lowercase();
+    let low_target = target.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(rel) = low_line[start..].find(&low_target) {
+        let idx = start + rel;
+        let end = idx + low_target.len();
+        let before_ok = idx == 0
+            || !low_line[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphabetic());
+        let after_ok = end >= low_line.len()
+            || !low_line[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic());
+        if before_ok && after_ok {
+            return Some(format!("{}_______{}", &line[..idx], &line[end..]).replace("_______", "______"));
+        }
+        start = end;
+    }
+    None
+}
+
+fn compact_zh(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut parts = trimmed
+        .split(['；', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let joined = match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) if a.chars().count() + b.chars().count() <= 16 => format!("{a}；{b}"),
+        (Some(a), _) => a.to_string(),
+        _ => trimmed.to_string(),
+    };
+    let chars: Vec<char> = joined.chars().collect();
+    if chars.len() > 20 {
+        format!("{}…", chars[..19].iter().collect::<String>())
+    } else {
+        joined
+    }
+}
+
+fn quiz_lyric_time_ms(seconds: f64, offset_ms: i32) -> u64 {
+    (seconds * 1000.0 + f64::from(offset_ms)).round().max(0.0) as u64
+}
+
+fn build_cloze_quiz(
+    candidates: &[&WordStat],
+    dict: &DictionaryStore,
+    songs: &[Song],
+    media_dir: &Path,
+    offsets: &BTreeMap<String, i32>,
+    seed: usize,
+) -> Option<QuizQuestion> {
+    if songs.is_empty() {
+        return None;
+    }
+    for offset_pick in 0..candidates.len().min(12) {
+        let cand = candidates[(seed + offset_pick) % candidates.len()];
+        let mut best_match: Option<(u8, usize, usize, String, String)> = None;
+        for (s_idx, song) in songs.iter().enumerate() {
+            let has_audio = song.has_timed_lyrics() && song.mp3_path(media_dir).is_some();
+            let title_match = !cand.song.is_empty()
+                && (song.title.eq_ignore_ascii_case(&cand.song)
+                    || cand.song.to_lowercase().contains(&song.title.to_lowercase()));
+            for (l_idx, line) in song.analysis.lines.iter().enumerate() {
+                if line.raw_text.split_whitespace().count() < 3 {
+                    continue;
+                }
+                let matched_tok = line.tokens.iter().find(|t| {
+                    !matches!(t.kind.as_str(), "punct" | "onomatopoeia")
+                        && t.text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3
+                        && (t.lemma.eq_ignore_ascii_case(&cand.lemma)
+                            || t.text.eq_ignore_ascii_case(&cand.word)
+                            || t.text.eq_ignore_ascii_case(&cand.lemma))
+                });
+                let Some(tok) = matched_tok else { continue };
+                let Some(masked) = mask_word_in_line(&line.raw_text, &tok.text) else {
+                    continue;
+                };
+                let score = u8::from(has_audio) * 2 + u8::from(title_match);
+                if best_match.as_ref().is_none_or(|b| score > b.0) {
+                    best_match = Some((score, s_idx, l_idx, tok.text.clone(), masked));
+                }
+                if score == 3 {
+                    break;
+                }
+            }
+            if best_match.as_ref().is_some_and(|b| b.0 == 3) {
+                break;
+            }
+        }
+        let Some((_, song_idx, line_idx, answer_surface, cloze_sentence)) = best_match else {
+            continue;
+        };
+        let song = &songs[song_idx];
+        let mut distractors: Vec<String> = Vec::new();
+        for w in candidates {
+            let surface = w.word.trim();
+            if !surface.is_empty()
+                && !surface.eq_ignore_ascii_case(&answer_surface)
+                && !surface.eq_ignore_ascii_case(&cand.lemma)
+                && !distractors.iter().any(|d| d.eq_ignore_ascii_case(surface))
+            {
+                distractors.push(surface.to_string());
+                if distractors.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if distractors.len() < 3 {
+            for t in song.analysis.lines.iter().flat_map(|l| &l.tokens) {
+                let s = t.text.trim();
+                if t.kind != "punct"
+                    && s.chars().all(|c| c.is_ascii_alphabetic())
+                    && s.len() >= 3
+                    && !s.eq_ignore_ascii_case(&answer_surface)
+                    && !distractors.iter().any(|d| d.eq_ignore_ascii_case(s))
+                {
+                    distractors.push(s.to_lowercase());
+                    if distractors.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        if distractors.len() < 3 {
+            for w in dict.oxford.keys() {
+                if w.len() >= 3
+                    && w.chars().all(|c| c.is_ascii_alphabetic())
+                    && !w.eq_ignore_ascii_case(&answer_surface)
+                    && !distractors.iter().any(|d| d.eq_ignore_ascii_case(w))
+                {
+                    distractors.push(w.clone());
+                    if distractors.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        for fb in ["settle", "wander", "whisper", "promise"] {
+            if distractors.len() >= 3 {
+                break;
+            }
+            if !fb.eq_ignore_ascii_case(&answer_surface)
+                && !distractors.iter().any(|d| d.eq_ignore_ascii_case(fb))
+            {
+                distractors.push(fb.to_string());
+            }
+        }
+
+        let correct_idx = (seed + offset_pick) % 4;
+        let mut options = Vec::with_capacity(4);
+        let mut d_i = 0;
+        for i in 0..4 {
+            if i == correct_idx {
+                options.push(answer_surface.clone());
+            } else {
+                options.push(distractors.get(d_i).cloned().unwrap_or_else(|| "linger".into()));
+                d_i += 1;
+            }
+        }
+
+        let (snippet_song_idx, snippet_start_ms, snippet_end_ms) =
+            if song.has_timed_lyrics() && song.mp3_path(media_dir).is_some() {
+                let offset = offsets.get(&song.id).copied().unwrap_or(0).clamp(-30_000, 30_000);
+                let line_t = quiz_lyric_time_ms(song.analysis.lines[line_idx].time, offset);
+                let start = line_t.saturating_sub(250);
+                let next_t = song.analysis.lines[line_idx + 1..]
+                    .iter()
+                    .map(|l| quiz_lyric_time_ms(l.time, offset))
+                    .find(|t| *t > line_t + 900);
+                let end = next_t
+                    .map(|nt| nt.saturating_add(300))
+                    .unwrap_or(start + 5000)
+                    .clamp(start + 2200, start + 7500);
+                (Some(song_idx), Some(start), Some(end))
+            } else {
+                (None, None, None)
+            };
+
+        return Some(QuizQuestion {
+            kind: "cloze".into(),
+            word: answer_surface,
+            phonetic: cand.phonetic.clone(),
+            song: song.title.clone(),
+            options,
+            correct_idx,
+            cloze_sentence: Some(cloze_sentence),
+            cloze_translation: Some(compact_zh(&cand.zh)),
+            snippet_song_idx,
+            snippet_start_ms,
+            snippet_end_ms,
+            pairs: Vec::new(),
+            lemma: cand.lemma.clone(),
+        });
+    }
+    None
+}
+
+fn build_match_quiz(candidates: &[&WordStat], seed: usize) -> Option<QuizQuestion> {
+    let mut selected: Vec<QuizMatchPair> = Vec::new();
+    let mut seen_words: HashSet<String> = HashSet::new();
+    let mut seen_zh: HashSet<String> = HashSet::new();
+    let n = candidates.len();
+    if n < 3 {
+        return None;
+    }
+    let start = seed % n.min(8);
+    for step in 0..n {
+        let w = candidates[(start + step) % n];
+        let zh = compact_zh(&w.zh);
+        if zh.is_empty()
+            || !seen_words.insert(w.word.to_lowercase())
+            || !seen_zh.insert(zh.clone())
+        {
+            continue;
+        }
+        selected.push(QuizMatchPair {
+            word: w.word.clone(),
+            zh,
+            lemma: w.lemma.clone(),
+        });
+        if selected.len() == 3 {
+            break;
+        }
+    }
+    if selected.len() < 3 {
+        return None;
+    }
+    Some(QuizQuestion {
+        kind: "match".into(),
+        word: selected[0].word.clone(),
+        phonetic: String::new(),
+        song: String::new(),
+        options: Vec::new(),
+        correct_idx: 0,
+        cloze_sentence: None,
+        cloze_translation: None,
+        snippet_song_idx: None,
+        snippet_start_ms: None,
+        snippet_end_ms: None,
+        pairs: selected,
+        lemma: String::new(),
+    })
+}
+
 pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuestion> {
+    generate_quiz_with_songs(log, dict, &[], Path::new(""), &BTreeMap::new(), 0)
+}
+
+pub fn generate_quiz_with_songs(
+    log: &StudyLog,
+    dict: &DictionaryStore,
+    songs: &[Song],
+    media_dir: &Path,
+    offsets: &BTreeMap<String, i32>,
+    quiz_turn: usize,
+) -> Option<QuizQuestion> {
     let mut candidates: Vec<&WordStat> = log
         .words
         .values()
-        .filter(|w| !w.zh.trim().is_empty() && w.zh != "暂无释义" && !w.zh.contains("拟声词"))
+        .filter(|w| !w.mastered && !w.zh.trim().is_empty() && w.zh != "暂无释义" && !w.zh.contains("拟声词"))
         .collect();
+    if candidates.is_empty() {
+        candidates = log
+            .words
+            .values()
+            .filter(|w| !w.zh.trim().is_empty() && w.zh != "暂无释义" && !w.zh.contains("拟声词"))
+            .collect();
+    }
     if candidates.is_empty() {
         return None;
     }
     candidates.sort_by(|a, b| a.quiz_last_seen.cmp(&b.quiz_last_seen)
         .then(b.count.cmp(&a.count)).then(a.lemma.cmp(&b.lemma)));
-    let seed = (now_ts() as usize) % candidates.len().min(8);
-    let target = candidates[seed];
+    let seed = (now_ts() as usize).wrapping_add(quiz_turn);
+
+    match quiz_turn % 3 {
+        0 => {
+            if let Some(q) = build_cloze_quiz(&candidates, dict, songs, media_dir, offsets, seed) {
+                return Some(q);
+            }
+            if let Some(q) = build_match_quiz(&candidates, seed) {
+                return Some(q);
+            }
+        }
+        1 => {
+            if let Some(q) = build_match_quiz(&candidates, seed) {
+                return Some(q);
+            }
+            if let Some(q) = build_cloze_quiz(&candidates, dict, songs, media_dir, offsets, seed) {
+                return Some(q);
+            }
+        }
+        _ => {}
+    }
+
+    let target = candidates[seed % candidates.len().min(8)];
 
     let mut distractors: Vec<String> = Vec::new();
     for w in &candidates {
@@ -924,7 +1257,7 @@ pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuest
         }
     }
 
-    let correct_idx = (now_ts() as usize) % 4;
+    let correct_idx = seed % 4;
     let mut options = Vec::with_capacity(4);
     let mut d_i = 0;
     for i in 0..4 {
@@ -937,13 +1270,96 @@ pub fn generate_quiz(log: &StudyLog, dict: &DictionaryStore) -> Option<QuizQuest
     }
 
     Some(QuizQuestion {
+        kind: "meaning".into(),
         word: target.word.clone(),
         phonetic: target.phonetic.clone(),
         song: target.song.clone(),
         options,
         correct_idx,
+        cloze_sentence: None,
+        cloze_translation: None,
+        snippet_song_idx: None,
+        snippet_start_ms: None,
+        snippet_end_ms: None,
+        pairs: Vec::new(),
         lemma: target.lemma.clone(),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn quiz_rotates_across_cloze_match_and_meaning_modes() {
+    let dict = DictionaryStore { oxford: HashMap::new(), cache: HashMap::new(), cache_path: PathBuf::new() };
+    let mut log = StudyLog::default();
+    for (word, zh) in [
+        ("settled", "安定下来"),
+        ("wander", "漫步；游荡"),
+        ("glimpse", "瞥见；短暂感受"),
+    ] {
+        log.words.insert(
+            word.into(),
+            WordStat {
+                word: word.into(),
+                lemma: word.into(),
+                count: 4,
+                zh: zh.into(),
+                song: "Someone Like You".into(),
+                ..WordStat::default()
+            },
+        );
+    }
+    let song: Song = serde_json::from_value(serde_json::json!({
+        "id": "s1",
+        "title": "Someone Like You",
+        "artist": "Adele",
+        "raw_lyrics": "[00:10.00]I heard that you're settled down",
+        "analysis": {
+            "lines": [{
+                "time": 10.0,
+                "raw_text": "I heard that you're settled down",
+                "tokens": [
+                    {"text": "I", "lemma": "i", "type": "word"},
+                    {"text": "heard", "lemma": "hear", "type": "word"},
+                    {"text": "that", "lemma": "that", "type": "word"},
+                    {"text": "you're", "lemma": "you", "type": "word"},
+                    {"text": "settled", "lemma": "settled", "type": "word"},
+                    {"text": "down", "lemma": "down", "type": "word"}
+                ]
+            }]
+        }
+    }))
+    .unwrap();
+    let q_cloze = generate_quiz_with_songs(&log, &dict, &[song.clone()], Path::new("."), &BTreeMap::new(), 0).unwrap();
+    assert_eq!(q_cloze.kind, "cloze");
+    assert_eq!(q_cloze.cloze_sentence.as_deref(), Some("I heard that you're ______ down"));
+    assert_eq!(q_cloze.options[q_cloze.correct_idx].to_lowercase(), "settled");
+
+    let q_match = generate_quiz_with_songs(&log, &dict, &[song.clone()], Path::new("."), &BTreeMap::new(), 1).unwrap();
+    assert_eq!(q_match.kind, "match");
+    assert_eq!(q_match.pairs.len(), 3);
+
+    let q_meaning = generate_quiz_with_songs(&log, &dict, &[song], Path::new("."), &BTreeMap::new(), 2).unwrap();
+    assert_eq!(q_meaning.kind, "meaning");
+    assert_eq!(q_meaning.options.len(), 4);
+}
+
+#[cfg(test)]
+#[test]
+fn dictionary_store_falls_back_to_clean_cefr_vocab_when_plus_pack_absent() {
+    let base = std::env::temp_dir().join(format!("singlingo_clean_dict_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let data_dir = base.join("backend").join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        data_dir.join("cefr_vocab.json"),
+        r#"{"serendipity":{"word":"serendipity","cefr":"C1","type":"noun"}}"#,
+    )
+    .unwrap();
+    let store = DictionaryStore::load(&data_dir);
+    let entry = store.oxford.get("serendipity").unwrap();
+    assert_eq!(entry.cefr, "C1");
+    assert_eq!(entry.source, "CEFRCore");
+    let _ = fs::remove_dir_all(&base);
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -1047,7 +1463,7 @@ pub fn analyze_hover_context(
     word: &str,
     lemma: &str,
     entry: &DictEntry,
-    line_text: &str,
+    _line_text: &str,
     line_tokens: &[String],
     token_idx: usize,
     tok_kind: &str,

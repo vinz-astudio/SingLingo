@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct Measurement {
@@ -62,18 +62,21 @@ impl Loudness {
                 if file_stamp(&path) != Some((name.clone(), bytes, modified)) {
                     continue;
                 }
-                let mut cache = worker_cache
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                cache.insert(
-                    name,
-                    Measurement {
-                        bytes,
-                        modified,
-                        gain,
-                    },
-                );
-                if let Ok(json) = serde_json::to_vec(&*cache) {
+                let json_opt = {
+                    let mut cache = worker_cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    cache.insert(
+                        name,
+                        Measurement {
+                            bytes,
+                            modified,
+                            gain,
+                        },
+                    );
+                    serde_json::to_vec(&*cache).ok()
+                };
+                if let Some(json) = json_opt {
                     let pending = cache_file.with_extension(format!("{}.tmp", std::process::id()));
                     if fs::write(&pending, json).is_ok() {
                         let _ = fs::rename(pending, &cache_file);
@@ -101,7 +104,6 @@ impl Loudness {
             .filter(|gain| (0.1..=2.0).contains(gain))
             .collect();
         measured.sort_by(f64::total_cmp);
-        // Soften the first play before this file is measured, with no guessed boost.
         measured
             .get(measured.len() / 2)
             .copied()
@@ -128,7 +130,7 @@ fn cached_gain(cache: &Mutex<Cache>, path: &Path) -> Option<f64> {
 }
 
 fn measure(path: &Path) -> std::io::Result<Option<f64>> {
-    let output = Command::new("ffmpeg")
+    let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-nostats", "-i"])
         .arg(path)
         .args([
@@ -140,13 +142,38 @@ fn measure(path: &Path) -> std::io::Result<Option<f64>> {
             "null",
             "NUL",
         ])
-        .creation_flags(0x0800_4000) // No console, below normal priority.
+        .creation_flags(0x0800_4000) // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .output()?;
-    Ok(output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stderr))
+        .stderr(Stdio::piped())
+        .spawn()?;
+    crate::assign_child_to_job(&child);
+    let mut stderr_pipe = child.stderr.take();
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe.take() {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let ok = loop {
+        match child.try_wait()? {
+            Some(st) => break st.success(),
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = err_handle.join();
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+    };
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(ok
+        .then(|| String::from_utf8_lossy(&stderr))
         .and_then(|text| gain_from_report(&text)))
 }
 

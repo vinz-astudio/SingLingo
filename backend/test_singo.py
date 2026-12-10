@@ -43,44 +43,62 @@ class ChatProtocolTest(unittest.TestCase):
         self.assertEqual(result["reply"], "这是文字说明。")
         self.assertEqual(generate.call_count, 1)
 
-    @patch("ai_worker.generate_reply", side_effect=[
-        '<tool_call>{"name":"teach_english","arguments":{}}</tool_call>',
-        "这是比喻。",
-    ])
-    def test_chat_grounding_keeps_current_line_reference_and_candidates(self, generate):
+    @patch("ai_worker.generate_reply", return_value="这是比喻。")
+    def test_chat_grounding_single_pass_keeps_current_line_reference_and_candidates(self, generate):
         result = handle_chat({
             "query": "这里是什么意思？", "song": "Example Song", "line": "You are my light",
-            "reference": "light 可以表示希望", "level": "B1", "candidates": ["Artist - Track"],
+            "reference": "light 可以表示希望", "library": "1. Example Song — Artist (B1)",
+            "level": "B1", "candidates": ["Artist - Track"],
             "history": [{"question": "我想学这句", "answer": "可以\n\nAI 生成 · 来源"}],
         }, allow_tools=True)
         self.assertTrue(result["ok"])
+        self.assertEqual(result["reply"], "这是比喻。")
+        generate.assert_called_once()
         prompt = "\n".join(generate.call_args.args)
-        for value in ("Example Song", "You are my light", "light 可以表示希望", "B1"):
+        for value in ("Example Song", "You are my light", "light 可以表示希望", "B1", "1. Artist - Track"):
             self.assertIn(value, prompt)
-        self.assertIn("1. Artist - Track", generate.call_args_list[0].args[1])
         self.assertEqual(generate.call_args.kwargs["history"][-1]["content"], "可以")
 
-    @patch("ai_worker.generate_reply", return_value="我无法添加歌曲到曲库。我没有操作权限。")
-    def test_unclear_routing_cannot_turn_into_a_generated_permission_denial(self, generate):
+    @patch("ai_worker.generate_reply", side_effect=RuntimeError("HTTP 503 (gemini-3.5-flash-lite)"))
+    def test_api_error_is_surfaced_honestly_instead_of_fake_candidate_clarification(self, generate):
         result = handle_chat({
-            "query": "现在呢？",
-            "history": [{"question": "你能加歌吗？", "answer": "我没有实际操作权限，不能添加歌曲到曲库。"}],
-            "candidates": ["Artist - Track"],
+            "query": "帮我听整首歌重新打歌词时间轴",
+            "candidates": ["Richard Marx - Right Here Waiting"],
         }, allow_tools=True)
-        self.assertTrue(result["app_reply"])
-        self.assertIn("是否已入库", result["reply"])
-        self.assertNotIn("action", result)
-        generate.assert_called_once()
-        self.assertEqual(generate.call_args.kwargs["history"][-1]["content"], "这轮对话没有核实曲库状态。")
+        self.assertFalse(result["ok"])
+        self.assertIn("503", result["error"])
+        self.assertNotIn("reply", result)
+
+    @patch("ai_worker.generate_reply", return_value='<tool_call>{"name":"align_song_media","arguments":{"query":"Right Here Waiting","mode":"replace_lyrics"}}</tool_call>')
+    def test_align_song_media_accepts_named_library_song_and_clamps_unsolicited_replacement(self, generate):
+        explicit = handle_chat({
+            "query": "当前歌库里的这首Right Here Waiting的歌词与歌曲并不匹配，应该要换新的歌词",
+            "song": "Vance Joy - Riptide",
+            "library": "1. Riptide — Vance Joy (B2)；2. Right Here Waiting — Richard Marx (B1, 歌词时长212s)",
+        }, allow_tools=True)
+        self.assertTrue(explicit["ok"])
+        self.assertEqual(explicit["action"], {
+            "name": "align_song_media",
+            "arguments": {"query": "Right Here Waiting", "mode": "replace_lyrics"},
+        })
+        report_only = handle_chat({
+            "query": "Right Here Waiting的歌词与歌曲不搭",
+            "song": "Vance Joy - Riptide",
+            "library": "1. Riptide — Vance Joy (B2)；2. Right Here Waiting — Richard Marx (B1, 歌词时长212s)",
+        }, allow_tools=True)
+        self.assertTrue(report_only["ok"])
+        self.assertEqual(report_only["action"], {
+            "name": "align_song_media",
+            "arguments": {"query": "Right Here Waiting", "mode": "smart"},
+        })
 
     @patch("ai_worker.generate_reply", return_value='<tool_call>{"name":"library_status","arguments":{}}</tool_call>')
-    def test_followup_checks_known_candidates_or_asks_which_song(self, generate):
+    def test_library_status_strips_hallucinated_song_and_allows_full_library_check(self, generate):
         followup = {"query": "那现在怎么样了？"}
         result = handle_chat({**followup, "candidates": ["Artist - Track"]}, allow_tools=True)
         self.assertEqual(result["action"]["name"], "library_status")
         without_target = handle_chat(followup, allow_tools=True)
-        self.assertNotIn("action", without_target)
-        self.assertIn("哪首歌", without_target["reply"])
+        self.assertEqual(without_target["action"]["name"], "library_status")
 
     def test_generated_teaching_cannot_invent_library_access_limits(self):
         for reply in ("我无法为您添加歌曲到歌单。", "I don't have access to your library."):
@@ -128,7 +146,7 @@ class AiCapabilityTest(unittest.TestCase):
             "SINGO_API_MODEL": "test-model",
             "SINGO_API_KEY": "test-secret",
         }, clear=True):
-            self.assertEqual(capability(), "guided")
+            self.assertEqual(capability(), "conversation")
             response = opener.return_value.open.return_value.__enter__.return_value
             content = json.dumps({
                 "translation": "你是我的光。",
@@ -254,6 +272,82 @@ class LibraryTest(unittest.TestCase):
                     library.add_song("New Song", "Artist", "Single", 5, "line", {}, None)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), original)
             self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_cefr_analyzer_works_without_spacy_installed(self):
+        from analyzer import CEFRAnalyzer
+        analyzer = CEFRAnalyzer(use_spacy=False)
+        res = analyzer.analyze_song("[00:45.51] Oceans apart, day after day\n[00:52.10] And I slowly go insane", use_ai=False)
+        self.assertEqual(len(res["lines"]), 2)
+        self.assertAlmostEqual(res["lines"][0]["time"], 45.51)
+        self.assertTrue(any(t["lemma"] == "ocean" for t in res["lines"][0]["tokens"] if t["type"] == "word"))
+
+    def test_clean_core_blocks_online_provider_without_plus_pack(self):
+        import fetcher as fetcher_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_provider = Path(tmp) / "missing_plus_provider.py"
+            with patch.object(fetcher_mod, "PLUS_PROVIDER_PATH", missing_provider):
+                mf = fetcher_mod.MediaFetcher(tmp)
+                self.assertFalse(mf.has_plus_pack())
+                with self.assertRaises(fetcher_mod.PlusPackMissingError):
+                    mf.search_lyrics("Adele - Someone Like You", raise_on_error=True)
+                self.assertIsNone(mf.download_audio("Adele - Someone Like You", "test_id"))
+
+    def test_dynamic_tools_hide_plus_scrapers_in_clean_core_and_guard_complaints(self):
+        import ai_worker
+        clean_names = {t["function"]["name"] for t in ai_worker.build_tools(False)}
+        self.assertIn("unsupported_feature", clean_names)
+        self.assertIn("start_vocab_quiz", clean_names)
+        self.assertNotIn("find_song", clean_names)
+        self.assertNotIn("repair_missing_audio", clean_names)
+        plus_names = {t["function"]["name"] for t in ai_worker.build_tools(True)}
+        self.assertIn("find_song", plus_names)
+        self.assertIn("repair_missing_audio", plus_names)
+
+        # Complaint query must NOT pass mutating tools and internal tool identifiers get sanitized
+        with patch("ai_worker.generate_reply", return_value="刚才调用 `align_song_media` 时失败了。") as gen:
+            res = ai_worker.handle_chat({"query": "让你下音频，你再搞什么？"}, allow_tools=True)
+            self.assertIsNone(gen.call_args.kwargs["tools"])
+            self.assertNotIn("align_song_media", res["reply"])
+            self.assertIn("歌词/音频对齐", res["reply"])
+
+        # Explicit re-download audio wording keeps replace_audio mode instead of downgrading to smart
+        with patch("ai_worker.plus_pack_installed", return_value=True), \
+             patch("ai_worker.generate_reply", return_value='<tool_call>{"name":"align_song_media","arguments":{"query":"Chandelier","mode":"replace_audio"}}</tool_call>'):
+            res = ai_worker.handle_chat({"query": "给 Chandelier 重新下载音频"}, allow_tools=True)
+            self.assertEqual(res["action"]["arguments"]["mode"], "replace_audio")
+
+    def test_require_audio_prevents_ghost_library_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lib_file = Path(folder) / "library.json"
+            with patch("cli_ingest.MEDIA_DIR", folder), \
+                 patch("cli_ingest.MediaFetcher") as fetcher, \
+                 patch("cli_ingest.CEFRAnalyzer"):
+                fetcher.return_value.search_lyrics.return_value = [{
+                    "artist_name": "Sia", "track_name": "Chandelier", "plain_lyrics": "Party girls",
+                }]
+                fetcher.return_value.download_audio.return_value = None
+                output = StringIO()
+                with patch.object(sys, "argv", ["cli_ingest.py", "--no-ai", "--require-audio", "Sia - Chandelier"]), \
+                     redirect_stdout(output):
+                    main()
+                res = json.loads(output.getvalue())
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["code"], "audio_unavailable")
+                self.assertFalse(lib_file.exists())
+
+    def test_media_align_replace_audio_downloads_when_mp3_missing(self):
+        import media_align
+        fake_provider = Mock()
+        fake_provider.download_or_replace_audio.return_value = (True, "/media/Sia_Chandelier.mp3", "已下载补齐")
+        with tempfile.TemporaryDirectory() as folder:
+            lib = LibraryManager(folder)
+            sid = lib.add_song("Chandelier", "Sia", "1000 Forms", 216, "lyrics", {"lines": []}, None)
+            with patch.object(media_align, "MEDIA_DIR", folder), \
+                 patch("fetcher._load_plus_provider", return_value=fake_provider):
+                res = media_align.run_align(sid, mode="replace_audio")
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["library_changed"])
+                self.assertEqual(LibraryManager(folder).get_song(sid)["audio_url"], "/media/Sia_Chandelier.mp3")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,31 @@ pub enum Action {
         #[serde(default)]
         all: bool,
     },
+    DeleteSong { query: Option<String> },
+    PlaySong { query: String },
+    PlaybackControl {
+        action: String,
+        speed: Option<f32>,
+        loop_mode: Option<String>,
+    },
+    AdjustLyricTiming {
+        query: Option<String>,
+        delta_ms: Option<i32>,
+        #[serde(default)]
+        reset: bool,
+    },
+    AlignSongMedia {
+        query: Option<String>,
+        mode: Option<String>,
+    },
+    RepairMissingAudio {
+        query: Option<String>,
+        #[serde(default)]
+        all_missing: bool,
+    },
     LibraryStatus { query: Option<String> },
+    StartVocabQuiz {},
+    UnsupportedFeature { request_summary: String },
     Capabilities {},
     StudyProgress {},
 }
@@ -62,7 +86,7 @@ impl PendingImport {
     }
 }
 
-pub const CAPABILITIES: &str = "我可以查词、解释英语语法和歌词、说明当前歌词的词汇分布和重点词标注、按学习水平推荐歌、搜歌和查看学习记录。安装完整对话模型后，可以在聊天里把最近的候选加入曲库。入库会尝试下载音频，也可能只保存歌词。我会分别报告结果。曲库目前没有独立的自定义歌单。";
+pub const CAPABILITIES: &str = "我可以做两件事——英语伴学讲解，以及作为桥梁帮你调用软件里的固定脚本：\n1. 语文/英语学习：解释单词、词组搭配、语法、歌词精讲、造句批改、发起生词小考与导出 Anki 生词本。\n2. 歌曲与歌词管理脚本：推荐未入库歌曲、播/停/切歌、调语速与循环模式、歌词偏移微调、AI 听音重打时间轴；安装 Plus 加强包后额外支持在线搜歌入库、补齐缺失音频与换源。\n3. 超出能力范围的操作（如自定义独立歌单、AI 消除人声、打分唱歌等）当前暂不支持，我会如实说明，不编造功能。";
 
 pub fn song_vocabulary_question(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -264,6 +288,126 @@ pub const PICKS: &[SongPick] = &[
         style: "folk",
         slow: false,
         focus: "挑战快速连读、俚语和文化指涉",
+    },
+    SongPick {
+        artist: "Elvis Presley",
+        title: "Can't Help Falling in Love",
+        level: "A2",
+        style: "chill",
+        slow: true,
+        focus: "练 shall I 与 can't help doing 固定搭配",
+    },
+    SongPick {
+        artist: "Westlife",
+        title: "My Love",
+        level: "A2",
+        style: "pop",
+        slow: true,
+        focus: "练日常情感词汇与一般现在/过去时切换",
+    },
+    SongPick {
+        artist: "Jason Mraz",
+        title: "I'm Yours",
+        level: "B1",
+        style: "folk",
+        slow: false,
+        focus: "练口语连读与 hesitate / reckon 等常用词",
+    },
+    SongPick {
+        artist: "Norah Jones",
+        title: "Don't Know Why",
+        level: "B1",
+        style: "chill",
+        slow: true,
+        focus: "练虚拟语气与抒情慢速跟唱",
+    },
+    SongPick {
+        artist: "James Blunt",
+        title: "You're Beautiful",
+        level: "B1",
+        style: "pop",
+        slow: true,
+        focus: "练过去进行时与细节描写",
+    },
+    SongPick {
+        artist: "Keane",
+        title: "Somewhere Only We Know",
+        level: "B1",
+        style: "rock",
+        slow: true,
+        focus: "练定语从句与怀旧表达",
+    },
+    SongPick {
+        artist: "Bruno Mars",
+        title: "Just the Way You Are",
+        level: "A2",
+        style: "pop",
+        slow: false,
+        focus: "练形容词修饰与 praise 常用句型",
+    },
+    SongPick {
+        artist: "Ed Sheeran",
+        title: "Thinking Out Loud",
+        level: "B1",
+        style: "pop",
+        slow: true,
+        focus: "练 will / when 时间状语从句与比喻",
+    },
+    SongPick {
+        artist: "Coldplay",
+        title: "Fix You",
+        level: "B1",
+        style: "rock",
+        slow: true,
+        focus: "练 when you try your best 等安慰表达",
+    },
+    SongPick {
+        artist: "Oasis",
+        title: "Wonderwall",
+        level: "B2",
+        style: "rock",
+        slow: false,
+        focus: "练英式发音与 there are many things that…",
+    },
+    SongPick {
+        artist: "Simon & Garfunkel",
+        title: "The Sound of Silence",
+        level: "B2",
+        style: "folk",
+        slow: true,
+        focus: "练书面意象词与长句意群断句",
+    },
+    SongPick {
+        artist: "Lana Del Rey",
+        title: "Young and Beautiful",
+        level: "B2",
+        style: "chill",
+        slow: true,
+        focus: "练 will you still love me 等条件设问",
+    },
+    SongPick {
+        artist: "Maroon 5",
+        title: "Sunday Morning",
+        level: "B2",
+        style: "pop",
+        slow: true,
+        focus: "练轻松节奏下的日常场景词汇",
+    },
+    SongPick {
+        artist: "Eagles",
+        title: "Hotel California",
+        level: "C1",
+        style: "rock",
+        slow: false,
+        focus: "练叙事长篇、倒装与隐喻词汇",
+    },
+    SongPick {
+        artist: "Sia",
+        title: "Chandelier",
+        level: "B2",
+        style: "pop",
+        slow: false,
+        focus: "练情绪张力表达与连读弱读",
     },
 ];
 

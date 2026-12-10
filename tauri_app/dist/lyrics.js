@@ -43,6 +43,10 @@ const vocabView = document.getElementById("vocabView");
 const vocabList = document.getElementById("vocabList");
 const vocabHint = document.getElementById("vocabHint");
 const btnExportVocab = document.getElementById("btnExportVocab");
+const btnStartQuizNow = document.getElementById("btnStartQuizNow");
+const plusPackStatus = document.getElementById("plusPackStatus");
+const btnImportPlusPack = document.getElementById("btnImportPlusPack");
+const plusPackInput = document.getElementById("plusPackInput");
 const btnImportLocal = document.getElementById("btnImportLocal");
 const localImportInput = document.getElementById("localImportInput");
 const btnCardSpeed = document.getElementById("btnCardSpeed");
@@ -147,9 +151,9 @@ tabSettings.addEventListener("click", () => setTab("settings"));
 
 async function handleLocalFiles(files) {
   const arr = Array.from(files || []);
-  const mp3 = arr.find((f) => f.name.toLowerCase().endsWith(".mp3"));
+  const mp3 = arr.find((f) => /\.(mp3|wav|m4a)$/i.test(f.name));
   if (!mp3) {
-    if (libHint) libHint.textContent = "请选择至少一个 .mp3 音频文件（可同时附带 .lrc 歌词）。";
+    if (libHint) libHint.textContent = "请选择至少一个 .mp3 / .wav / .m4a 音频文件（可同时附带 .lrc 歌词）。";
     return;
   }
   const lrc = arr.find((f) => f.name.toLowerCase().endsWith(".lrc"));
@@ -596,10 +600,13 @@ function applyFontSizesToUi(dockSz, cardSz, tipSz) {
   }
 }
 const quizBox = document.getElementById("quizBox");
+const quizModeBadge = document.getElementById("quizModeBadge");
 const quizWord = document.getElementById("quizWord");
 const quizMeta = document.getElementById("quizMeta");
+const btnQuizAudio = document.getElementById("btnQuizAudio");
 const quizOptions = document.getElementById("quizOptions");
 const quizFeedback = document.getElementById("quizFeedback");
+const btnQuizNext = document.getElementById("btnQuizNext");
 
 let quizVisible = false;
 
@@ -623,7 +630,7 @@ function showAiStatus(capability) {
     off: "轻量伴学已启用。",
     checking: "正在检查所选模式…",
     guided: "已读取 API 配置，首次讲解时连接。",
-    conversation: "检测到内置离线 AI 模型，可用英语对话、深度精讲与曲库请求。",
+    conversation: "在线大模型 API 已就绪，可用英语对话、深度精讲与曲库请求。",
     missing: currentAiMode === "api" ? "API 未配置。设置服务地址、模型和密钥后重启。" : "模型或运行环境缺失，当前使用轻量伴学。",
     failed: "上次 AI 调用失败，当前使用轻量伴学。",
   }[capability] || "当前使用轻量伴学。";
@@ -661,7 +668,20 @@ async function loadSettingsIntoUi() {
     r.checked = r.value === currentAiMode;
     r.closest(".set-card")?.classList.toggle("selected", r.checked);
   });
-  await Promise.all([refreshAiStatus(), refreshLevelAdvice()]);
+  await Promise.all([refreshAiStatus(), refreshLevelAdvice(), refreshEnvStatusSummary()]);
+}
+
+async function refreshEnvStatusSummary() {
+  const st = await invoke("get_env_status").catch(() => null);
+  if (!st) return;
+  if (plusPackStatus) {
+    plusPackStatus.textContent = st.plus_pack_installed
+      ? "✅ 已安装 Plus 加强包：已解锁在线搜歌下载、音源/歌词替换与扩展词典。"
+      : "📦 当前为开源纯净版（100% 本地导歌 + 全部 AI 伴学）。如有内部加强包 .zip 可在右侧一键导入。";
+  }
+  if (envStatusText) {
+    envStatusText.textContent = `当前版本 v${st.version} · Python: ${st.python_ok ? "已就绪" : "未检测到"} · 英文分词包: ${st.spacy_ok ? "已就绪" : "未安装"} · Plus 扩展包: ${st.plus_pack_installed ? "已安装" : "未安装"}`;
+  }
 }
 
 let settingsWrites = Promise.resolve();
@@ -692,11 +712,14 @@ levelAdviceRows.forEach(({ button }) => button.addEventListener("click", () => {
   return persistSettings();
 }));
 
-async function persistSettings() {
+async function persistSettings(forcedAiMode = null) {
   const checkedRadio = document.querySelector('input[name="aiModeRadio"]:checked');
-  const selected = checkedRadio ? checkedRadio.value : "off";
+  const selected = forcedAiMode || (checkedRadio ? checkedRadio.value : "off");
   if (selected !== currentAiMode) showAiStatus("checking");
   currentAiMode = selected;
+  document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
+    r.checked = r.value === currentAiMode;
+  });
   document.querySelectorAll(".set-card").forEach((c) => {
     c.classList.toggle("selected", c.dataset.mode === currentAiMode);
   });
@@ -726,23 +749,8 @@ async function persistSettings() {
   }
 }
 
-const aiDownloadDialog = document.getElementById("aiDownloadDialog");
-const aiDownloadStatus = document.getElementById("aiDownloadStatus");
-const btnConfirmAiDownload = document.getElementById("btnConfirmAiDownload");
-const btnCancelAiDownload = document.getElementById("btnCancelAiDownload");
-
 document.querySelectorAll('input[name="aiModeRadio"]').forEach((r) => {
-  r.addEventListener("change", async () => {
-    if (r.value === "advanced" && r.checked) {
-      const ready = await invoke("is_offline_ai_ready").catch(() => false);
-      if (!ready && aiDownloadDialog) {
-        if (aiDownloadStatus) aiDownloadStatus.textContent = "";
-        if (!aiDownloadDialog.open) aiDownloadDialog.showModal();
-        return;
-      }
-    }
-    persistSettings();
-  });
+  r.addEventListener("change", persistSettings);
 });
 if (lyricTimingAuto) {
   lyricTimingAuto.addEventListener("click", async () => {
@@ -754,33 +762,6 @@ if (lyricTimingAuto) {
       lyricTimingStatus.textContent = msg;
     } catch (e) {
       lyricTimingStatus.textContent = String(e || "自动校准失败");
-    }
-  });
-}
-
-if (btnCancelAiDownload) {
-  btnCancelAiDownload.addEventListener("click", () => {
-    const offRadio = document.querySelector('input[name="aiModeRadio"][value="off"]');
-    if (offRadio) offRadio.checked = true;
-    aiDownloadDialog?.close();
-    persistSettings();
-  });
-}
-if (btnConfirmAiDownload) {
-  btnConfirmAiDownload.addEventListener("click", async () => {
-    btnConfirmAiDownload.disabled = true;
-    if (btnCancelAiDownload) btnCancelAiDownload.disabled = true;
-    if (aiDownloadStatus) aiDownloadStatus.textContent = "正在自动下载并配置离线 AI 模型与运行时（约 2.58 GB），请保持联网…";
-    try {
-      const msg = await invoke("install_offline_ai_model");
-      if (aiDownloadStatus) aiDownloadStatus.textContent = msg;
-      await persistSettings();
-      setTimeout(() => { aiDownloadDialog?.close(); }, 900);
-    } catch (e) {
-      if (aiDownloadStatus) aiDownloadStatus.textContent = String(e || "下载失败，请检查网络后重试。");
-    } finally {
-      btnConfirmAiDownload.disabled = false;
-      if (btnCancelAiDownload) btnCancelAiDownload.disabled = false;
     }
   });
 }
@@ -938,6 +919,114 @@ listen("font-size-updated", (e) => {
 });
 const btnFetchModels = document.getElementById("btnFetchModels");
 const apiModelSelect = document.getElementById("apiModelSelect");
+const btnOpenRouterAuth = document.getElementById("btnOpenRouterAuth");
+const btnGeminiKeyGuide = document.getElementById("btnGeminiKeyGuide");
+const apiQuickGuide = document.getElementById("apiQuickGuide");
+let awaitingGeminiClipboardUntil = 0;
+
+function applyApiDiscoveryUi(res) {
+  if (apiBaseUrl && res?.base_url) apiBaseUrl.value = res.base_url;
+  if (apiModelSelect && Array.isArray(res?.models) && res.models.length > 0) {
+    apiModelSelect.innerHTML = "";
+    res.models.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      apiModelSelect.appendChild(opt);
+    });
+    const customOpt = document.createElement("option");
+    customOpt.value = "__custom__";
+    customOpt.textContent = "手动输入模型名…";
+    apiModelSelect.appendChild(customOpt);
+
+    const chosen = (apiModel?.value?.trim() && res.models.includes(apiModel.value.trim()))
+      ? apiModel.value.trim()
+      : res.selected_model;
+    apiModelSelect.value = chosen;
+    apiModelSelect.hidden = false;
+    if (apiModel) {
+      apiModel.value = chosen;
+      apiModel.hidden = true;
+    }
+  } else if (apiModel && res?.selected_model) {
+    apiModel.value = res.selected_model;
+  }
+}
+
+function showQuickGuide(text) {
+  if (!apiQuickGuide) return;
+  apiQuickGuide.textContent = text;
+  apiQuickGuide.hidden = !text;
+}
+
+function looksLikeApiKey(raw) {
+  const k = String(raw || "").trim();
+  return /^(AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_.-]{16,}|sk-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{16,})$/.test(k);
+}
+
+async function tryAutoFillClipboardKey() {
+  if (Date.now() > awaitingGeminiClipboardUntil) return false;
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) return false;
+  try {
+    const clip = (await navigator.clipboard.readText()).trim();
+    if (!looksLikeApiKey(clip) || (apiKey && apiKey.value.trim() === clip)) return false;
+    awaitingGeminiClipboardUntil = 0;
+    if (apiKey) apiKey.value = clip;
+    if (apiBaseUrl) apiBaseUrl.value = "";
+    if (apiModel) apiModel.value = "";
+    const apiRadio = document.querySelector?.('input[name="aiModeRadio"][value="api"]');
+    if (apiRadio) apiRadio.checked = true;
+    showQuickGuide("✅ 已自动读取剪贴板中的 API Key，正在拉取模型列表…");
+    const ok = await runApiModelDiscovery();
+    if (ok) {
+      showQuickGuide("✅ Gemini / API 已自动配置完成，可直接切到「对话」开始使用！");
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+if (btnOpenRouterAuth) {
+  btnOpenRouterAuth.addEventListener("click", async () => {
+    btnOpenRouterAuth.disabled = true;
+    showQuickGuide("⏳ 正在打开浏览器跳转到 OpenRouter 授权页：\n登录并在网页点击「Authorize」后，SingLingo 会自动完成连接（无需复制粘贴 Key）。");
+    if (apiTestHint) apiTestHint.textContent = "等待浏览器完成 OpenRouter 授权…";
+    try {
+      const res = await invoke("start_openrouter_oauth");
+      if (apiKey && res.api_key) apiKey.value = res.api_key;
+      if (apiModel) apiModel.value = res.selected_model || "";
+      applyApiDiscoveryUi(res);
+      const apiRadio = document.querySelector?.('input[name="aiModeRadio"][value="api"]');
+      if (apiRadio) apiRadio.checked = true;
+      await persistSettings("api");
+      showQuickGuide(`✅ 已一键连接 OpenRouter（当前模型：${res.selected_model}）。\n提示：免费模型池每日约 50 次额度；若需批量整首预译或 AI 听音对齐，可点右侧「免费领 Gemini Key」。`);
+      if (apiTestHint) apiTestHint.textContent = `已连接 OpenRouter · 当前模型：${res.selected_model}`;
+    } catch (e) {
+      const msg = String(e || "OpenRouter 授权未完成");
+      showQuickGuide(`⚠️ ${msg}`);
+      if (apiTestHint) apiTestHint.textContent = msg;
+    } finally {
+      btnOpenRouterAuth.disabled = false;
+    }
+  });
+}
+
+if (btnGeminiKeyGuide) {
+  btnGeminiKeyGuide.addEventListener("click", async () => {
+    awaitingGeminiClipboardUntil = Date.now() + 180_000;
+    showQuickGuide(
+      "已打开 Google AI Studio：\n1. 登录 Google 账号后点击「Create API key」\n2. 复制生成的 AIza... 密钥\n3. 回到 SingLingo 窗口（会自动读取剪贴板完成配置，或直接 Ctrl+V 粘贴到下方输入框）",
+    );
+    await invoke("open_external_url", { url: "https://aistudio.google.com/app/apikey" }).catch(() => {});
+    apiKey?.focus?.();
+  });
+}
+window.addEventListener("focus", () => {
+  if (Date.now() <= awaitingGeminiClipboardUntil) {
+    void tryAutoFillClipboardKey();
+  }
+});
 
 async function runApiModelDiscovery() {
   const key = apiKey?.value?.trim();
@@ -951,31 +1040,10 @@ async function runApiModelDiscovery() {
       apiKey: key,
       apiBaseUrl: apiBaseUrl?.value?.trim() || null,
     });
-    if (apiBaseUrl && res.base_url) apiBaseUrl.value = res.base_url;
-    if (apiModelSelect && Array.isArray(res.models) && res.models.length > 0) {
-      apiModelSelect.innerHTML = "";
-      res.models.forEach((m) => {
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = m;
-        apiModelSelect.appendChild(opt);
-      });
-      const customOpt = document.createElement("option");
-      customOpt.value = "__custom__";
-      customOpt.textContent = "手动输入模型名…";
-      apiModelSelect.appendChild(customOpt);
-
-      const chosen = (apiModel?.value?.trim() && res.models.includes(apiModel.value.trim()))
-        ? apiModel.value.trim()
-        : res.selected_model;
-      apiModelSelect.value = chosen;
-      apiModelSelect.hidden = false;
-      if (apiModel) {
-        apiModel.value = chosen;
-        apiModel.hidden = true;
-      }
-    }
-    await persistSettings();
+    applyApiDiscoveryUi(res);
+    const apiRadio = document.querySelector?.('input[name="aiModeRadio"][value="api"]');
+    if (apiRadio) apiRadio.checked = true;
+    await persistSettings("api");
     if (apiTestHint) {
       apiTestHint.textContent = `已识别 ${res.provider_name}，拉取到 ${res.models.length} 个模型（当前：${res.selected_model}）`;
     }
@@ -1027,9 +1095,23 @@ if (btnTestApi) {
 if (btnCheckEnv) {
   btnCheckEnv.addEventListener("click", async () => {
     if (envStatusText) envStatusText.textContent = "正在检测组件状态…";
-    const st = await invoke("get_env_status").catch(() => null);
-    if (envStatusText && st) {
-      envStatusText.textContent = `当前版本 v${st.version} · Python: ${st.python_ok ? "已就绪" : "未检测到"} · 英文分词包: ${st.spacy_ok ? "已就绪" : "未安装"} · 本地 4B 模型: ${st.model_4b_ok ? "已就绪" : "未安装"}`;
+    await refreshEnvStatusSummary();
+  });
+}
+if (btnImportPlusPack && plusPackInput) {
+  btnImportPlusPack.addEventListener("click", () => plusPackInput.click());
+  plusPackInput.addEventListener("change", async () => {
+    const file = plusPackInput.files?.[0];
+    plusPackInput.value = "";
+    if (!file) return;
+    if (plusPackStatus) plusPackStatus.textContent = `正在导入 ${file.name}…`;
+    try {
+      const zipBytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const msg = await invoke("install_plus_pack_bytes", { zipBytes });
+      if (plusPackStatus) plusPackStatus.textContent = msg;
+      await refreshEnvStatusSummary();
+    } catch (e) {
+      if (plusPackStatus) plusPackStatus.textContent = `导入失败：${e}`;
     }
   });
 }
@@ -1087,38 +1169,240 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "MediaTrackNext") { e.preventDefault(); invoke("next_song").catch(() => {}); }
 });
 
-function showQuiz(q) {
-  if (!q || quizVisible) return;
+let quizAudioHandler = null;
+function setClass(el, name, active) {
+  if (!el?.classList) return;
+  if (active) el.classList.add?.(name);
+  else el.classList.remove?.(name);
+}
+
+function renderClozePrompt(sentence, fillWord = null) {
+  quizWord.replaceChildren?.();
+  if (!quizWord.children) quizWord.innerHTML = "";
+  setClass(quizWord, "quiz-cloze-line", true);
+  const marker = "______";
+  const parts = String(sentence || "").split(marker);
+  parts.forEach((part, idx) => {
+    if (part && typeof document.createTextNode === "function") {
+      quizWord.appendChild(document.createTextNode(part));
+    } else if (part) {
+      const spanTxt = document.createElement("span");
+      spanTxt.textContent = part;
+      quizWord.appendChild(spanTxt);
+    }
+    if (idx < parts.length - 1) {
+      const blank = document.createElement("span");
+      blank.className = "quiz-blank";
+      blank.textContent = fillWord || marker;
+      quizWord.appendChild(blank);
+    }
+  });
+}
+
+function renderMatchQuiz(q) {
+  const pairs = Array.isArray(q.pairs) ? q.pairs : [];
+  if (quizModeBadge) quizModeBadge.textContent = "⚡ 三词配对";
+  setClass(quizWord, "quiz-cloze-line", true);
+  quizWord.textContent = "点击左侧英文与右侧中文释义配对";
+  quizMeta.textContent = "全部配对消除即可过关";
+  if (btnQuizAudio) btnQuizAudio.hidden = true;
+
+  const grid = document.createElement("div");
+  grid.className = "quiz-match-grid";
+  const leftCol = document.createElement("div");
+  leftCol.className = "match-col";
+  const rightCol = document.createElement("div");
+  rightCol.className = "match-col";
+
+  const rightOrder = pairs.map((p, i) => ({ zh: p.zh, lemma: p.lemma, i }));
+  for (let i = rightOrder.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [rightOrder[i], rightOrder[j]] = [rightOrder[j], rightOrder[i]];
+  }
+  if (rightOrder.length >= 2 && rightOrder.every((r, idx) => r.i === idx)) {
+    [rightOrder[0], rightOrder[1]] = [rightOrder[1], rightOrder[0]];
+  }
+
+  let pickedLeft = null;
+  let pickedRight = null;
+  let matchedCount = 0;
+  let busyMismatch = false;
+  const mistakes = new Set();
+
+  function tryResolvePair() {
+    if (!pickedLeft || !pickedRight || busyMismatch) return;
+    const l = pickedLeft;
+    const r = pickedRight;
+    if (l.lemma === r.lemma) {
+      setClass(l.btn, "selected", false);
+      setClass(r.btn, "selected", false);
+      setClass(l.btn, "matched", true);
+      setClass(r.btn, "matched", true);
+      l.btn.disabled = true;
+      r.btn.disabled = true;
+      pickedLeft = null;
+      pickedRight = null;
+      matchedCount += 1;
+      quizFeedback.textContent = matchedCount >= pairs.length
+        ? "🎉 全部配对成功！"
+        : `✅ 配对成功 (${matchedCount}/${pairs.length})`;
+      if (matchedCount >= pairs.length) {
+        const results = pairs.map((p) => [p.lemma, !mistakes.has(p.lemma)]);
+        const recorded = invoke("complete_match_quiz", { results }).catch(() => {});
+        setTimeout(async () => {
+          await recorded;
+          await closeQuiz(true);
+          if (activeTab === "settings") refreshLevelAdvice();
+          if (activeTab === "vocab") loadVocabList();
+        }, 1100);
+      }
+    } else {
+      mistakes.add(l.lemma);
+      mistakes.add(r.lemma);
+      busyMismatch = true;
+      setClass(l.btn, "wrong", true);
+      setClass(r.btn, "wrong", true);
+      quizFeedback.textContent = "再试一次：这个词义和它不匹配";
+      setTimeout(() => {
+        setClass(l.btn, "selected", false);
+        setClass(r.btn, "selected", false);
+        setClass(l.btn, "wrong", false);
+        setClass(r.btn, "wrong", false);
+        pickedLeft = null;
+        pickedRight = null;
+        busyMismatch = false;
+      }, 450);
+    }
+  }
+
+  pairs.forEach((p) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "match-card";
+    btn.textContent = p.word;
+    btn.addEventListener("click", () => {
+      if (btn.disabled || busyMismatch) return;
+      if (pickedLeft?.btn) setClass(pickedLeft.btn, "selected", false);
+      pickedLeft = { btn, lemma: p.lemma };
+      setClass(btn, "selected", true);
+      tryResolvePair();
+    });
+    leftCol.appendChild(btn);
+  });
+
+  rightOrder.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "match-card";
+    btn.textContent = item.zh;
+    btn.addEventListener("click", () => {
+      if (btn.disabled || busyMismatch) return;
+      if (pickedRight?.btn) setClass(pickedRight.btn, "selected", false);
+      pickedRight = { btn, lemma: item.lemma };
+      setClass(btn, "selected", true);
+      tryResolvePair();
+    });
+    rightCol.appendChild(btn);
+  });
+
+  grid.appendChild(leftCol);
+  grid.appendChild(rightCol);
+  quizOptions.appendChild(grid);
+}
+
+function showQuiz(q, forceReplace = false) {
+  if (!q || (quizVisible && !forceReplace)) return;
   quizVisible = true;
-  quizWord.textContent = q.word;
-  quizMeta.textContent = `${q.phonetic ? q.phonetic + " · " : ""}${q.song ? "出自《" + q.song + "》" : ""}`;
   quizFeedback.textContent = "";
   quizOptions.innerHTML = "";
-  let answered = false;
-  q.options.forEach((optText, idx) => {
-    const btn = document.createElement("button");
-    btn.className = "quiz-opt";
-    btn.textContent = optText;
-    btn.addEventListener("click", () => {
-      if (answered) return;
-      answered = true;
-      const recorded = invoke("answer_quiz", { choice: idx }).catch(() => {});
-      if (idx === q.correct_idx) {
-        btn.classList.add("correct");
-        quizFeedback.textContent = "✅ 记住了！";
-      } else {
-        btn.classList.add("wrong");
-        quizOptions.children[q.correct_idx]?.classList.add("correct");
-        quizFeedback.textContent = `💡 正确释义：${q.options[q.correct_idx]}`;
+  quizAudioHandler = null;
+  const kind = q.kind || "meaning";
+
+  if (kind === "match" && Array.isArray(q.pairs) && q.pairs.length >= 2) {
+    renderMatchQuiz(q);
+  } else if (kind === "cloze" && q.cloze_sentence) {
+    if (quizModeBadge) quizModeBadge.textContent = "🎧 原唱填词";
+    renderClozePrompt(q.cloze_sentence);
+    const hint = q.cloze_translation ? `提示词义：${q.cloze_translation}` : "";
+    const songNote = q.song ? `出自《${q.song}》` : "";
+    quizMeta.textContent = [hint, songNote].filter(Boolean).join(" · ");
+    if (btnQuizAudio) {
+      const hasSnippet = q.snippet_song_idx !== null && q.snippet_song_idx !== undefined;
+      btnQuizAudio.hidden = !hasSnippet;
+      if (hasSnippet) {
+        quizAudioHandler = () => {
+          invoke("play_quiz_snippet", {
+            songIdx: q.snippet_song_idx,
+            startMs: q.snippet_start_ms || 0,
+            endMs: q.snippet_end_ms || 5000,
+          }).catch(() => {});
+        };
+        if (!state?.is_playing) quizAudioHandler();
       }
-      setTimeout(async () => {
-        await recorded;
-        await closeQuiz(true);
-        if (activeTab === "settings") refreshLevelAdvice();
-      }, 1200);
+    }
+    let answered = false;
+    q.options.forEach((optText, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quiz-opt";
+      btn.textContent = optText;
+      btn.addEventListener("click", () => {
+        if (answered) return;
+        answered = true;
+        const recorded = invoke("answer_quiz", { choice: idx }).catch(() => {});
+        renderClozePrompt(q.cloze_sentence, q.options[q.correct_idx]);
+        if (idx === q.correct_idx) {
+          setClass(btn, "correct", true);
+          quizFeedback.textContent = `✅ 填对了！${q.cloze_translation || ""}`;
+        } else {
+          setClass(btn, "wrong", true);
+          setClass(quizOptions.children[q.correct_idx], "correct", true);
+          quizFeedback.textContent = `💡 正确歌词：${q.options[q.correct_idx]}`;
+        }
+        setTimeout(async () => {
+          await recorded;
+          await closeQuiz(true);
+          if (activeTab === "settings") refreshLevelAdvice();
+          if (activeTab === "vocab") loadVocabList();
+        }, 1250);
+      });
+      quizOptions.appendChild(btn);
     });
-    quizOptions.appendChild(btn);
-  });
+  } else {
+    if (quizModeBadge) quizModeBadge.textContent = "📝 词义快选";
+    setClass(quizWord, "quiz-cloze-line", false);
+    if (btnQuizAudio) btnQuizAudio.hidden = true;
+    quizWord.textContent = q.word;
+    quizMeta.textContent = `${q.phonetic ? q.phonetic + " · " : ""}${q.song ? "出自《" + q.song + "》" : ""}`;
+    let answered = false;
+    q.options.forEach((optText, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quiz-opt";
+      btn.textContent = optText;
+      btn.addEventListener("click", () => {
+        if (answered) return;
+        answered = true;
+        const recorded = invoke("answer_quiz", { choice: idx }).catch(() => {});
+        if (idx === q.correct_idx) {
+          setClass(btn, "correct", true);
+          quizFeedback.textContent = "✅ 记住了！";
+        } else {
+          setClass(btn, "wrong", true);
+          setClass(quizOptions.children[q.correct_idx], "correct", true);
+          quizFeedback.textContent = `💡 正确释义：${q.options[q.correct_idx]}`;
+        }
+        setTimeout(async () => {
+          await recorded;
+          await closeQuiz(true);
+          if (activeTab === "settings") refreshLevelAdvice();
+          if (activeTab === "vocab") loadVocabList();
+        }, 1200);
+      });
+      quizOptions.appendChild(btn);
+    });
+  }
+
   quizBox.style.display = "flex";
   invoke("show_quiz_window").then((shown) => {
     if (!shown) {
@@ -1126,6 +1410,28 @@ function showQuiz(q) {
       quizBox.style.display = "none";
     }
   }).catch(() => {});
+}
+
+if (btnQuizAudio) {
+  btnQuizAudio.addEventListener("click", () => {
+    if (quizAudioHandler) quizAudioHandler();
+  });
+}
+if (btnQuizNext) {
+  btnQuizNext.addEventListener("click", async () => {
+    const q = await invoke("trigger_manual_quiz").catch(() => null);
+    if (q) showQuiz(q, true);
+  });
+}
+if (btnStartQuizNow) {
+  btnStartQuizNow.addEventListener("click", async () => {
+    const q = await invoke("trigger_manual_quiz").catch(() => null);
+    if (q) {
+      showQuiz(q, true);
+    } else if (vocabHint) {
+      vocabHint.textContent = "请先在歌词中悬停查过 1 个以上带中文释义的生词，再开启小考。";
+    }
+  });
 }
 
 async function closeQuiz(resumePlay) {
@@ -1239,6 +1545,36 @@ let hideTipTimer = null;
 let tooltipHovered = false;
 let pausedByHover = false;
 let cardHoverSeq = 0;
+const btnTipSpeak = document.getElementById("btnTipSpeak");
+const tipSpeakStatus = document.getElementById("tipSpeakStatus");
+const speech = window.speechSynthesis;
+speech?.getVoices();
+let currentWordSpeech = null;
+
+btnTipSpeak.addEventListener("click", () => {
+  const word = btnTipSpeak.dataset.word;
+  if (!word || btnTipSpeak.hidden || tooltip.style.display !== "block") return;
+
+  const voices = speech?.getVoices().filter((voice) => voice.localService && /^en(?:-|$)/i.test(voice.lang)) || [];
+  const voice = voices.find((voice) => voice.lang.toLowerCase() === "en-us") || voices[0];
+  if (!voice || !window.SpeechSynthesisUtterance) {
+    tipSpeakStatus.textContent = "找不到可用的本地英语语音。";
+    return;
+  }
+
+  const utterance = new window.SpeechSynthesisUtterance(word);
+  utterance.voice = voice;
+  utterance.lang = voice.lang;
+  currentWordSpeech = utterance;
+  tipSpeakStatus.textContent = "";
+  utterance.onerror = () => {
+    if (currentWordSpeech === utterance && btnTipSpeak.dataset.word === word && !btnTipSpeak.hidden) {
+      tipSpeakStatus.textContent = "发音失败，请重试。";
+    }
+  };
+  speech.cancel();
+  speech.speak(utterance);
+});
 
 function scheduleHideTooltip() {
   clearTimeout(hideTipTimer);
@@ -1280,6 +1616,9 @@ function attachWordHover(el, tok, line, tokIdx, container) {
       const song = songs[state.song_idx];
       const songTitle = song?.title || "";
       document.getElementById("tipWord").textContent = tok.text;
+      btnTipSpeak.dataset.word = tok.text;
+      btnTipSpeak.hidden = false;
+      tipSpeakStatus.textContent = "";
       document.getElementById("tipPhon").textContent = tok.phonetic || "";
       const notes = [tok.cefr === "UNLISTED" ? "词表未分级" : /^[ABC][12]$/.test(tok.cefr) ? tok.cefr : "",
         tok.vocabulary_focus ? "高于标注所用级别" : "", tok.vocabulary_review ? "待复习" : ""];
@@ -1398,6 +1737,8 @@ function renderTokensInto(container, line, lineIdx) {
       const tipPhrase = document.getElementById("tipPhrase");
       const tipContext = document.getElementById("tipContext");
       document.getElementById("tipWord").textContent = "整句对照理解";
+      btnTipSpeak.hidden = true;
+      tipSpeakStatus.textContent = "";
       document.getElementById("tipPhon").textContent = songs[state.song_idx]?.title || "";
       document.getElementById("tipLevel").textContent = "";
       tipPhrase.style.display = "none";
@@ -1537,7 +1878,7 @@ function applyState(s) {
     const sp = Number(s.playback_speed || 1.0);
     btnCardSpeed.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
   }
-  if (cardVol && !cardVol.matches(":active")) {
+  if (cardVol && !cardVol.matches?.(":active")) {
     cardVol.value = s.volume ?? 45;
     renderCardVolState(s.volume ?? 45);
   }

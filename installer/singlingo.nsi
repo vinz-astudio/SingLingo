@@ -3,7 +3,7 @@ Unicode true
 !include "nsDialogs.nsh"
 
 !define APP_NAME "SingLingo"
-!define APP_VERSION "1.0.0"
+!define APP_VERSION "1.0.1"
 !define APP_EXE "SingLingo.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SingLingo"
 
@@ -105,8 +105,6 @@ Section "SingLingo 主程序与内置词典/曲库（必选）" SEC_CORE
   File "..\backend\data\*.json"
 
   SetOutPath "$INSTDIR\media"
-  File "..\media\library.json"
-  File "..\media\*.mp3"
 
   DetailPrint "正在写入预设 AI 模式：$SelectedAiMode"
   nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install_deps.ps1" -InstDir "$INSTDIR" -Mode writemode -AiMode "$SelectedAiMode"'

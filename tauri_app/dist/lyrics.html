@@ -40,7 +40,7 @@
           <span class="lib-title"><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg><span>曲库与整句预译管理</span></span>
           <div class="lib-actions">
             <button id="btnImportLocal" type="button" class="lib-btn">导入本地 MP3/LRC</button>
-            <input id="localImportInput" type="file" accept=".mp3,.lrc" multiple hidden />
+            <input id="localImportInput" type="file" accept=".mp3,.wav,.m4a,.lrc" multiple hidden />
             <button id="btnRetranslateAll" type="button" class="lib-btn primary"><svg class="ui-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg><span>一键更新全部翻译</span></button>
           </div>
         </div>
@@ -58,7 +58,10 @@
       <div class="lib-head">
         <div class="lib-head-row">
           <span class="lib-title">生词本与复习记录</span>
-          <button id="btnExportVocab" type="button" class="lib-btn primary">导出 CSV (Anki)</button>
+          <div class="lib-actions">
+            <button id="btnStartQuizNow" type="button" class="lib-btn primary">随堂小考</button>
+            <button id="btnExportVocab" type="button" class="lib-btn">导出 CSV (Anki)</button>
+          </div>
         </div>
         <span id="vocabHint" class="lib-hint">悬停查过的生词会自动记录在此，可标记已掌握或导出复习。</span>
       </div>
@@ -76,18 +79,11 @@
             <div class="set-card-desc">内置查词、歌词笔记、搜歌、推荐和学习记录，装完即用。</div>
           </div>
         </label>
-        <label class="set-card" data-mode="advanced">
-          <input type="radio" name="aiModeRadio" value="advanced" />
-          <div class="set-card-body">
-            <div class="set-card-title">内置离线 AI（智能对话 + 深度精讲）</div>
-            <div class="set-card-desc">完整离线英语对话、搜歌与深度歌词精讲（需另下载约 2.58 GB 离线模型包）。</div>
-          </div>
-        </label>
         <label class="set-card" data-mode="api">
           <input type="radio" name="aiModeRadio" value="api" />
           <div class="set-card-body">
-            <div class="set-card-title">在线大模型 API（免装本地模型）</div>
-            <div class="set-card-desc">连接外部 AI 服务（如 OpenAI / DeepSeek），几乎不占本机内存与磁盘。</div>
+            <div class="set-card-title">在线大模型 API（智能对话 + 深度精讲）</div>
+            <div class="set-card-desc">连接外部 AI 服务（如 Google Gemini / OpenAI / DeepSeek），免装本地模型。</div>
           </div>
         </label>
       </div>
@@ -187,11 +183,16 @@
           <button id="saveProfileBtn" class="chip" type="button">保存 Profile</button>
         </div>
       </div>
-      <div class="set-section-title">API 歌词讲解配置（仅填 Key 即可自动拉取模型）</div>
+      <div class="set-section-title">API 歌词讲解配置（二选一，或手填任意兼容 Key）</div>
       <div class="set-profile-card">
+        <div class="api-quick-row">
+          <button id="btnOpenRouterAuth" class="lib-btn primary" type="button">⚡ 一键连接 OpenRouter（免复制）</button>
+          <button id="btnGeminiKeyGuide" class="lib-btn" type="button">✨ 免费领 Gemini Key（高额度）</button>
+        </div>
+        <div id="apiQuickGuide" class="api-quick-guide" hidden></div>
         <label class="set-font-row">
           <span>API Key</span>
-          <input id="apiKey" class="chat-input" type="password" placeholder="粘贴 sk-... / AIza... / gsk_..." />
+          <input id="apiKey" class="chat-input" type="password" placeholder="粘贴 sk-... / AIza... / AQ.... / gsk_..." />
         </label>
         <label class="set-font-row">
           <span>模型选择</span>
@@ -215,6 +216,15 @@
         </div>
         <input id="chkAutoLaunch" type="checkbox" />
       </label>
+      <div class="set-section-title">扩展组件包（Plus 加强包）</div>
+      <div class="set-profile-card">
+        <div id="plusPackStatus" class="lib-hint">正在检测扩展组件状态…</div>
+        <div class="set-profile-foot">
+          <span class="lib-hint">开源纯净版支持本地歌曲导入与全部 AI 伴学；导入私有加强包 (.zip) 可解锁在线搜歌与扩展词典。</span>
+          <button id="btnImportPlusPack" class="chip" type="button">导入加强包 (.zip)</button>
+          <input id="plusPackInput" type="file" accept=".zip" hidden />
+        </div>
+      </div>
       <div class="set-section-title">环境状态与版本更新（当前 v1.0.0）</div>
       <div class="set-profile-card">
         <div id="envStatusText" class="lib-hint">当前版本 v1.0.0 · 启动时自动检查更新；可随时检测组件状态。</div>
@@ -229,14 +239,18 @@
     <!-- Proactive Vocabulary Mini-Quiz Card -->
     <div id="quizBox" class="quiz-box" style="display:none;">
       <div class="quiz-head">
-        <span><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg><span>生词小考</span></span>
+        <span><svg class="ui-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg><span>生词小考</span><span id="quizModeBadge" class="quiz-mode-badge">词义快选</span></span>
         <button id="btnDisableQuiz" class="chip">关闭小考</button>
       </div>
       <div id="quizWord" class="quiz-word"></div>
-      <div id="quizMeta" class="quiz-meta"></div>
+      <div class="quiz-meta-row">
+        <div id="quizMeta" class="quiz-meta"></div>
+        <button id="btnQuizAudio" class="chip quiz-audio-btn" type="button" hidden>🔊 听原唱这句</button>
+      </div>
       <div id="quizOptions" class="quiz-options"></div>
       <div id="quizFeedback" class="quiz-feedback"></div>
       <div class="quiz-actions">
+        <button id="btnQuizNext" class="chip" type="button">换一题</button>
         <button id="btnQuizSkip" class="pill-btn play">继续</button>
       </div>
     </div>
@@ -358,6 +372,7 @@
   <div id="wordTooltip" class="word-tooltip">
     <div class="tip-head">
       <span id="tipWord" class="tip-word"></span>
+      <button id="btnTipSpeak" class="font-step-btn" type="button" aria-label="播放单词发音" hidden>发音</button>
       <span id="tipPhon" class="tip-phon"></span>
       <span id="tipLevel" class="tip-phon"></span>
       <div class="font-step-group" style="margin-left:auto;">
@@ -365,6 +380,7 @@
         <button id="btnTipFontInc" class="font-step-btn" type="button" title="放大翻译字号">A+</button>
       </div>
     </div>
+    <div id="tipSpeakStatus" class="tip-en" role="status"></div>
     <div id="tipPhrase" class="tip-phrase" style="display:none;"></div>
     <div id="tipZh" class="tip-zh"></div>
     <div id="tipContext" class="tip-context" style="display:none;"></div>
@@ -390,15 +406,6 @@
       <p id="placementSaveStatus" role="status"></p>
     </div>
     <button id="closePlacement" class="chip" type="button">退出摸底</button>
-  </dialog>
-  <dialog id="aiDownloadDialog" class="placement-dialog" aria-labelledby="aiDownloadHeading">
-    <h2 id="aiDownloadHeading">下载「内置离线 AI 模型」</h2>
-    <p>您选择了<strong>内置离线 AI（智能对话 + 深度精讲）</strong>，但本机尚未安装离线模型包（约 2.58 GB）。是否立即自动下载并放到软件的正确目录？下载期间仍可正常听歌。</p>
-    <p id="aiDownloadStatus" class="lib-hint"></p>
-    <div class="chip-row">
-      <button id="btnConfirmAiDownload" class="pill-btn play" type="button">立即下载并启用</button>
-      <button id="btnCancelAiDownload" class="chip" type="button">暂不下载（切回轻量伴学）</button>
-    </div>
   </dialog>
   <script src="placement.js"></script>
   <script src="lyrics.js"></script>

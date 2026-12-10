@@ -5,7 +5,7 @@ use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
 };
 
-use crate::AppState;
+use crate::{set_lyrics_visible_flag, AppState};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowPreferences {
@@ -13,6 +13,12 @@ pub struct WindowPreferences {
     bot: WindowPreference,
     #[serde(default)]
     lyrics: WindowPreference,
+}
+
+impl WindowPreferences {
+    pub fn lyrics_visible_or_default(&self) -> bool {
+        self.lyrics.visible.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -47,27 +53,34 @@ fn read_bounds(window: &WebviewWindow) -> Option<WindowBounds> {
     })
 }
 
+fn persist_bounds(app: &AppHandle, bot: Option<WindowBounds>, lyrics: Option<WindowBounds>) {
+    let to_save = {
+        let state = app.state::<Mutex<AppState>>();
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+        let prefs = &mut state.settings.windows;
+        let mut changed = false;
+        if bot.is_some() && prefs.bot.bounds != bot {
+            prefs.bot.bounds = bot;
+            changed = true;
+        }
+        if lyrics.is_some() && prefs.lyrics.bounds != lyrics {
+            prefs.lyrics.bounds = lyrics;
+            changed = true;
+        }
+        changed.then(|| (state.settings.clone(), state.media_dir.clone()))
+    };
+    if let Some((settings, media_dir)) = to_save {
+        settings.save(&media_dir);
+    }
+}
+
 pub fn save_bounds(app: &AppHandle) {
     let bot = app.get_webview_window("bot").as_ref().and_then(read_bounds);
     let lyrics = app
         .get_webview_window("lyrics")
         .as_ref()
         .and_then(read_bounds);
-    let state = app.state::<Mutex<AppState>>();
-    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
-    let prefs = &mut state.settings.windows;
-    let mut changed = false;
-    if bot.is_some() && prefs.bot.bounds != bot {
-        prefs.bot.bounds = bot;
-        changed = true;
-    }
-    if lyrics.is_some() && prefs.lyrics.bounds != lyrics {
-        prefs.lyrics.bounds = lyrics;
-        changed = true;
-    }
-    if changed {
-        state.settings.save(&state.media_dir);
-    }
+    persist_bounds(app, bot, lyrics);
 }
 
 pub fn set_visible(app: &AppHandle, label: &str, visible: bool) -> bool {
@@ -83,22 +96,32 @@ pub fn set_visible(app: &AppHandle, label: &str, visible: bool) -> bool {
         window.hide()
     };
     if result.is_err() {
-        return window.is_visible().unwrap_or(false);
+        return false;
+    }
+    if label == "lyrics" {
+        set_lyrics_visible_flag(visible);
     }
     if visible {
         let _ = window.set_focus();
     }
-    let state = app.state::<Mutex<AppState>>();
-    let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
-    let prefs = &mut state.settings.windows;
-    let preference = match label {
-        "bot" => &mut prefs.bot,
-        "lyrics" => &mut prefs.lyrics,
-        _ => return visible,
+    let to_save = {
+        let state = app.state::<Mutex<AppState>>();
+        let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
+        let prefs = &mut state.settings.windows;
+        let preference = match label {
+            "bot" => &mut prefs.bot,
+            "lyrics" => &mut prefs.lyrics,
+            _ => return visible,
+        };
+        if preference.visible != Some(visible) {
+            preference.visible = Some(visible);
+            Some((state.settings.clone(), state.media_dir.clone()))
+        } else {
+            None
+        }
     };
-    if preference.visible != Some(visible) {
-        preference.visible = Some(visible);
-        state.settings.save(&state.media_dir);
+    if let Some((settings, media_dir)) = to_save {
+        settings.save(&media_dir);
     }
     visible
 }
@@ -171,15 +194,19 @@ fn restore(window: &WebviewWindow, preference: WindowPreference, default_x: f64,
 }
 
 pub fn show_saved_windows(app: &AppHandle) {
-    let state = app.state::<Mutex<AppState>>();
-    let prefs = state
+    let prefs = app
+        .state::<Mutex<AppState>>()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .settings
         .windows
         .clone();
     for (label, preference) in [("bot", prefs.bot), ("lyrics", prefs.lyrics)] {
-        if preference.visible.unwrap_or(true) {
+        let show = preference.visible.unwrap_or(true);
+        if label == "lyrics" {
+            set_lyrics_visible_flag(show);
+        }
+        if show {
             if let Some(window) = app.get_webview_window(label) {
                 let _ = window.show();
             }
@@ -188,8 +215,13 @@ pub fn show_saved_windows(app: &AppHandle) {
 }
 
 pub fn setup(app: &AppHandle) {
-    let state = app.state::<Mutex<AppState>>();
-    let prefs = state.lock().unwrap_or_else(|error| error.into_inner()).settings.windows.clone();
+    let prefs = app
+        .state::<Mutex<AppState>>()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .settings
+        .windows
+        .clone();
     let windows = [
         (
             app.get_webview_window("lyrics"),
@@ -219,8 +251,24 @@ pub fn setup(app: &AppHandle) {
     std::thread::spawn(move || {
         while pending.recv().is_ok() {
             while pending.recv_timeout(Duration::from_millis(350)).is_ok() {}
-            let app = handle.clone();
-            let _ = handle.run_on_main_thread(move || save_bounds(&app));
+            // Query window geometry on UI thread WITHOUT locking AppState, then persist off-UI-thread.
+            let (tx, rx) = mpsc::channel();
+            let app_ui = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    let bot = app_ui.get_webview_window("bot").as_ref().and_then(read_bounds);
+                    let lyrics = app_ui
+                        .get_webview_window("lyrics")
+                        .as_ref()
+                        .and_then(read_bounds);
+                    let _ = tx.send((bot, lyrics));
+                })
+                .is_ok()
+            {
+                if let Ok((bot, lyrics)) = rx.recv_timeout(Duration::from_millis(800)) {
+                    persist_bounds(&handle, bot, lyrics);
+                }
+            }
         }
     });
 }
