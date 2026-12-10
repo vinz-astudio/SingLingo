@@ -1,6 +1,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+const grip = document.getElementById("dockGrip");
 const singoBtn = document.getElementById("dockSingo");
 const play = document.getElementById("dockPlay");
 const prevSongBtn = document.getElementById("dockPrevSong");
@@ -19,6 +20,7 @@ const dockSyncReset = document.getElementById("dockSyncReset");
 const dockSyncLate = document.getElementById("dockSyncLate");
 const moreBtn = document.getElementById("dockMore");
 const edgeControl = document.getElementById("dockEdge");
+const screenBtn = document.getElementById("dockScreen");
 const expand = document.getElementById("dockExpand");
 const viewport = document.getElementById("dockLyrics");
 const lyricTrack = document.getElementById("lyricTrack");
@@ -34,7 +36,7 @@ const notice = document.getElementById("dockNotice");
 let currentDockFontSize = 14;
 function applyDockFontSize(sz) {
   currentDockFontSize = Math.max(11, Math.min(22, Number(sz) || 14));
-  document.documentElement.style.setProperty("--dock-font-size", `${currentDockFontSize}px`);
+  document.documentElement?.style?.setProperty?.("--dock-font-size", `${currentDockFontSize}px`);
 }
 async function stepDockFontSize(delta) {
   const next = Math.max(11, Math.min(22, currentDockFontSize + delta));
@@ -99,10 +101,10 @@ let cachedSongLines = [];
 function ensureSongLinesCached(songIdx) {
   if (songIdx === null || songIdx === undefined || songIdx === cachedSongIdx) return;
   cachedSongIdx = songIdx;
-  invoke("get_songs")
-    .then((list) => {
-      if (cachedSongIdx === songIdx && Array.isArray(list) && list[songIdx]) {
-        cachedSongLines = list[songIdx].analysis?.lines || [];
+  invoke("get_song_lines", { songIdx })
+    .then((lines) => {
+      if (cachedSongIdx === songIdx && Array.isArray(lines)) {
+        cachedSongLines = lines;
       }
     })
     .catch(() => {});
@@ -190,7 +192,7 @@ listen("dock-tip-closed", () => {
   clearTimeout(hoverTimer);
   clearTimeout(hideDockTipTimer);
 });
-document.addEventListener("mouseleave", () => {
+document.addEventListener?.("mouseleave", () => {
   pointerOverTrigger = false;
   clearTimeout(hoverTimer);
   scheduleDockTipHide();
@@ -430,7 +432,7 @@ async function refresh() {
       speedBtn.textContent = `${sp.toFixed(sp === 0.75 || sp === 0.85 || sp === 1.25 ? 2 : 1)}x`;
       speedBtn.classList.toggle("active", Math.abs(sp - 1.0) > 0.02);
     }
-    if (!volSlider.matches(":active")) {
+    if (!volSlider?.matches?.(":active")) {
       volSlider.value = state.volume ?? 45;
       renderVolBtnState(state.volume ?? 45);
     }
@@ -528,7 +530,7 @@ if (speedBtn) {
   });
 }
 
-window.addEventListener("keydown", (e) => {
+window.addEventListener?.("keydown", (e) => {
   if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
   if (e.code === "Space" || e.key === "MediaPlayPause") { e.preventDefault(); act("toggle_play"); }
   else if (e.code === "ArrowLeft") { e.preventDefault(); act("prev_line"); }
@@ -560,7 +562,7 @@ if (volWrap) {
   volWrap.addEventListener("mouseleave", () => {
     clearTimeout(volHideTimer);
     volHideTimer = setTimeout(() => {
-      if (!volSlider.matches(":active")) volBox.hidden = true;
+      if (!volSlider?.matches?.(":active")) volBox.hidden = true;
     }, 240);
   });
 }
@@ -574,7 +576,7 @@ volBtn.addEventListener("click", (e) => {
   invoke("set_volume", { vol: next });
 });
 volBox.addEventListener("click", (e) => e.stopPropagation());
-window.addEventListener("click", () => {
+window.addEventListener?.("click", () => {
   if (!volBox.hidden) volBox.hidden = true;
   invoke("hide_dock_tip").catch(() => {});
 });
@@ -625,7 +627,7 @@ viewport.addEventListener("mousedown", (e) => {
   barDragging = false;
 });
 let lastDragTargetMs = 0;
-window.addEventListener("mousemove", (e) => {
+window.addEventListener?.("mousemove", (e) => {
   if (barDragStartX === null) return;
   const dx = e.clientX - barDragStartX;
   if (!barDragging && Math.abs(dx) > 8) {
@@ -642,7 +644,7 @@ window.addEventListener("mousemove", (e) => {
     lastDragTargetMs = updateFreeDrag(dx);
   }
 });
-window.addEventListener("mouseup", (e) => {
+window.addEventListener?.("mouseup", (e) => {
   if (barDragStartX === null) return;
   document.body.classList.remove("bar-dragging");
   viewport.classList.remove("dragging");
@@ -658,7 +660,7 @@ window.addEventListener("mouseup", (e) => {
   barDragging = false;
   scrubbing = false;
 });
-window.addEventListener("blur", () => {
+window.addEventListener?.("blur", () => {
   if (barDragging) restoreDockTrackDom();
   document.body.classList.remove("bar-dragging");
   viewport.classList.remove("dragging");
@@ -668,11 +670,56 @@ window.addEventListener("blur", () => {
 });
 
 edgeControl.addEventListener("click", () => act("set_lyric_dock", { edge: edge === "bottom" ? "top" : "bottom" }));
+if (screenBtn) {
+  screenBtn.addEventListener("click", () => act("cycle_lyric_dock_screen"));
+  invoke("get_monitor_count").then((n) => {
+    screenBtn.hidden = !(Number(n) > 1);
+  }).catch(() => {});
+}
 expand.addEventListener("click", () => act("set_lyric_dock", { edge: null }));
+
+// Drag whole Bar by left grip handle, song title, or non-button empty area across monitors / edges
+let dragFromGrip = false;
+let gripHintTimer = null;
+function beginWholeBarDrag(e, isGrip) {
+  if (e.button !== 0) return;
+  e.preventDefault?.();
+  dragFromGrip = isGrip;
+  document.body?.classList?.add("dock-moving");
+  invoke("start_lyric_dock_drag", { grabX: e.clientX ?? 18 }).catch(() => {
+    document.body?.classList?.remove("dock-moving");
+  });
+}
+if (grip) {
+  grip.addEventListener("mousedown", (e) => {
+    e.stopPropagation?.();
+    beginWholeBarDrag(e, true);
+  });
+}
+document.body?.addEventListener?.("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target?.closest?.("button, input, #dockLyrics, #dockGrip")) return;
+  beginWholeBarDrag(e, false);
+});
+listen("lyric-dock-drag-ended", ({ payload: moved }) => {
+  document.body?.classList?.remove("dock-moving");
+  if (!moved && dragFromGrip && notice) {
+    notice.textContent = "按住左侧 ⋮⋮ 把手不放并拖动，即可把整个歌词条移到任意屏幕的顶部或底部";
+    notice.hidden = false;
+    clearTimeout(gripHintTimer);
+    gripHintTimer = setTimeout(() => { notice.hidden = true; }, 2600);
+  }
+  dragFromGrip = false;
+});
 
 listen("state-changed", () => void refresh());
 listen("lyric-dock-mode", ({ payload }) => {
   revision++;
   updateEdge(payload);
+  if (screenBtn) {
+    invoke("get_monitor_count").then((n) => {
+      screenBtn.hidden = !(Number(n) > 1);
+    }).catch(() => {});
+  }
   if (edge) void refresh();
 }).then(refresh, refresh);

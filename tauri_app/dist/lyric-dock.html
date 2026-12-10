@@ -7,6 +7,13 @@
   <script defer src="lyric-dock.js"></script>
 </head>
 <body>
+  <div id="dockGrip" class="dock-grip" role="button" tabindex="0" aria-label="按住拖动整个歌词条" title="按住此把手拖动整个歌词条到任意屏幕的顶部或底部">
+    <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+      <circle cx="2.5" cy="3" r="1.35"></circle><circle cx="7.5" cy="3" r="1.35"></circle>
+      <circle cx="2.5" cy="8" r="1.35"></circle><circle cx="7.5" cy="8" r="1.35"></circle>
+      <circle cx="2.5" cy="13" r="1.35"></circle><circle cx="7.5" cy="13" r="1.35"></circle>
+    </svg>
+  </div>
   <!-- Mini Singing Singo (Click to chat!) -->
   <button id="dockSingo" class="singo-btn" type="button" title="点击与 Singo 对话 / 搜歌">
     <span class="singo-mood" aria-hidden="true">♪</span>
@@ -57,7 +64,7 @@
       </div>
     </div>
     <div class="scrub-row">
-      <span id="dockSongTitle" class="dock-song-title" title="当前播放歌曲">SingLingo</span>
+      <span id="dockSongTitle" class="dock-song-title" title="当前播放歌曲（按住歌名或左侧把手可拖动整个歌词条）">SingLingo</span>
       <span id="dockCurTime" class="time-txt">00:00</span>
       <input id="dockScrub" class="dock-scrub" type="range" min="0" max="1000" value="0" title="拖拽调节歌曲进度" />
       <span id="dockTotTime" class="time-txt">00:00</span>
@@ -90,6 +97,9 @@
       </div>
     </div>
     <button id="dockEdge" class="icon" type="button" aria-label="移到底部" title="停靠顶部 / 底部" disabled></button>
+    <button id="dockScreen" class="icon" type="button" title="移到下一块屏幕" hidden>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="14" height="11" rx="2"></rect><path d="M18 9h4v10a2 2 0 0 1-2 2H8v-3"></path></svg>
+    </button>
     <button id="dockExpand" class="icon" type="button" title="切换回浮窗模式">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
     </button>

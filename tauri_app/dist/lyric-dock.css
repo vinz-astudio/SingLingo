@@ -41,6 +41,37 @@ button.active { background: rgba(99, 102, 241, 0.78); border-color: #c4b5fd; }
 .icon { width: 28px; height: 28px; padding: 0; }
 .icon.hero { background: linear-gradient(135deg, #6366f1, #8b5cf6); border-color: rgba(221, 214, 254, 0.55); }
 
+.dock-grip {
+  flex: none;
+  width: 20px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  color: rgba(199, 210, 254, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  user-select: none;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+.dock-grip:hover {
+  background: rgba(99, 102, 241, 0.42);
+  border-color: #a5b4fc;
+  color: #ffffff;
+}
+.dock-grip:active,
+body.dock-moving,
+body.dock-moving * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+body.dock-moving {
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1.5px rgba(165, 180, 252, 0.75);
+}
+
 .singo-btn {
   width: 36px;
   height: 36px;
@@ -211,6 +242,8 @@ body.bar-dragging, body.bar-dragging * {
   flex-shrink: 0;
   padding-right: 6px;
   border-right: 1px solid rgba(148, 163, 184, 0.25);
+  cursor: grab;
+  user-select: none;
 }
 .time-txt { font-size: 10px; color: #94a3b8; font-variant-numeric: tabular-nums; }
 .dock-scrub {
@@ -219,8 +252,8 @@ body.bar-dragging, body.bar-dragging * {
   accent-color: #818cf8;
   cursor: pointer;
 }
-.lyrics { cursor: grab; user-select: none; }
-.lyrics:active { cursor: grabbing; }
+.lyrics { cursor: ew-resize; user-select: none; }
+.lyrics:active { cursor: ew-resize; }
 .lyric-track, .lyric { user-select: none; }
 
 .ctrl-group {

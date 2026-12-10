@@ -20,5 +20,13 @@ media/study_log.json
 media/settings.json
 media/settings.*.tmp
 media/loudness-cache.*
+media/ai_trace.jsonl
+
+# Copyright-sensitive & private beta Plus Pack (never push to public GitHub)
+addons/plus_pack/
+SingLingo-Plus-Pack.zip
+*.singpack
+backend/data/oxford_5000.json
+backend/data/oxford_phrases.json
 
 SingLingo-Setup.exe

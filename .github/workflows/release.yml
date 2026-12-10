@@ -1,0 +1,96 @@
+name: Release SingLingo Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri_app/src-tauri
+
+      - name: Run Node tests
+        run: node --test tauri_app/tests/*.test.cjs
+
+      - name: Run Python tests
+        working-directory: backend
+        run: python -m unittest test_singo.py
+
+      - name: Run Rust tests
+        working-directory: tauri_app/src-tauri
+        run: cargo test
+
+      - name: Build SingLingo.exe (release)
+        working-directory: tauri_app/src-tauri
+        run: cargo build --release
+
+      - name: Stage SingLingo.exe
+        shell: pwsh
+        run: Copy-Item tauri_app/src-tauri/target/release/song_english_tauri.exe SingLingo.exe -Force
+
+      - name: Ensure NSIS is available and build SingLingo-Setup.exe
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $defaultNsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $defaultNsis) {
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            } else {
+              choco install nsis -y
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            }
+          }
+          makensis installer/singlingo.nsi
+
+      - name: Compute SHA-256 checksums
+        id: hashes
+        shell: pwsh
+        run: |
+          $setupHash = (Get-FileHash SingLingo-Setup.exe -Algorithm SHA256).Hash
+          $exeHash = (Get-FileHash SingLingo.exe -Algorithm SHA256).Hash
+          "setup_sha256=$setupHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_sha256=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "SingLingo-Setup.exe SHA-256: $setupHash"
+          Write-Host "SingLingo.exe SHA-256: $exeHash"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SingLingo ${{ github.ref_name }}"
+          body: |
+            SingLingo Windows 桌面版 ${{ github.ref_name }}（纯净核心版，不含本地曲库，支持自由导入 Plus 加强包）。
+
+            ### SHA-256 校验
+            - `SingLingo-Setup.exe`: `${{ steps.hashes.outputs.setup_sha256 }}`
+            - `SingLingo.exe`: `${{ steps.hashes.outputs.exe_sha256 }}`
+          files: |
+            SingLingo-Setup.exe
+            SingLingo.exe
+          draft: false
+          prerelease: false

@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+import time
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS_DIR = Path(BASE_DIR, "backend", "models")
@@ -64,7 +66,7 @@ def api_config():
 
 def capability():
     if PROVIDER == "api":
-        return "guided" if api_config() else "none"
+        return "conversation" if api_config() else "none"
     if (PROVIDER == "advanced" and compact_model_installed(MODEL_DIR)
             and importlib.util.find_spec("transformers")):
         return "conversation"
@@ -104,53 +106,150 @@ def user_profile_instruction(req):
     return f"\n用户个人资料与记忆（请据此认识用户并贴合其背景与偏好）：{prof}"
 
 
-def explain_api(line, prompt):
+GEMINI_CHAT_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest")
+TRACE_PATH = Path(BASE_DIR, "media", "ai_trace.jsonl")
+
+
+def log_ai_trace(entry: dict):
+    try:
+        TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        record = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), **entry}
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        if TRACE_PATH.is_file() and TRACE_PATH.stat().st_size > 256 * 1024:
+            tail = TRACE_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()[-150:]
+            TRACE_PATH.write_text("\n".join(tail) + "\n" + line, encoding="utf-8")
+        else:
+            with TRACE_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
+
+
+def call_api_chat(messages, max_new_tokens=320, tools=None):
     config = api_config()
     if not config:
-        return ""
+        raise RuntimeError("API 未配置完整（需填写 URL、Model、Key）")
     endpoint, model, key = config
+    is_google = "generativelanguage.googleapis.com" in endpoint
+    models = ([model] + [m for m in GEMINI_CHAT_FALLBACKS if m != model]) if is_google else [model]
+    opener = build_opener(NoRedirect())
+    last_err = None
+    result = None
+    used_model = model
+    t0 = time.monotonic()
+    for candidate in models:
+        used_model = candidate
+        payload = {"model": candidate, "messages": messages, "max_tokens": max_new_tokens}
+        if tools:
+            payload["tools"] = tools
+        data = json.dumps(payload).encode()
+        for attempt in range(2):
+            request = Request(endpoint, data=data, headers={
+                "Authorization": f"Bearer {key}", "Content-Type": "application/json",
+            })
+            try:
+                with opener.open(request, timeout=25) as response:
+                    result = json.loads(response.read(256 * 1024))
+                break
+            except HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read(512).decode("utf-8", "ignore").strip()[:140]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"HTTP {e.code} ({candidate})" + (f": {detail}" if detail else ""))
+                if e.code in (429, 500, 503):
+                    time.sleep(0.6 * (attempt + 1))
+                    continue
+                break
+            except Exception as e:
+                last_err = RuntimeError(f"{e} ({candidate})")
+                break
+        if result is not None:
+            break
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    if result is None:
+        err = last_err or RuntimeError("API 请求失败")
+        log_ai_trace({"source": "ai_worker", "ok": False, "model": used_model, "elapsed_ms": elapsed_ms, "error": str(err)})
+        raise err
+    msg = result["choices"][0]["message"]
+    tool_calls = msg.get("tool_calls") or []
+    if tool_calls and isinstance(tool_calls, list):
+        fn = tool_calls[0].get("function") or {}
+        name = fn.get("name")
+        args_raw = fn.get("arguments") or "{}"
+        try:
+            args_obj = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
+        except json.JSONDecodeError:
+            args_obj = {}
+        if name:
+            log_ai_trace({"source": "ai_worker", "ok": True, "model": used_model, "elapsed_ms": elapsed_ms, "tool_call": {"name": name, "arguments": args_obj}})
+            return f'<tool_call>{json.dumps({"name": name, "arguments": args_obj}, ensure_ascii=False)}</tool_call>'
+    content = (msg.get("content") or "").strip()
+    log_ai_trace({"source": "ai_worker", "ok": True, "model": used_model, "elapsed_ms": elapsed_ms, "reply_preview": content[:160]})
+    return content
+
+
+def explain_api(line, prompt):
     messages = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": line},
     ]
-    data = json.dumps({"model": model, "messages": messages, "max_completion_tokens": 256}).encode()
-    request = Request(endpoint, data=data, headers={
-        "Authorization": f"Bearer {key}", "Content-Type": "application/json",
-    })
-    with build_opener(NoRedirect()).open(request, timeout=20) as response:
-        result = json.loads(response.read(128 * 1024))
-    return (result["choices"][0]["message"]["content"] or "").strip()
+    return call_api_chat(messages, max_new_tokens=512)
 
 
 def explain_guided(req):
     line = str(req.get("line") or "").strip()[:400]
     if not line or capability() == "none":
-        return {"ok": False}
+        return {"ok": False, "error": "API 未配置或当前句为空"}
     prompt = LYRIC_EXPLANATION_PROMPT + study_level_instruction(req.get("level")) + user_profile_instruction(req)
     if PROVIDER == "api":
         reply = explain_api(line, prompt)
     else:
         reply = generate_reply(prompt, line, max_new_tokens=230)
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", reply.strip(), re.S)
+    text = reply.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    candidate = fenced[1] if fenced else text
     try:
-        explanation = json.loads(fenced[1] if fenced else reply)
+        explanation = json.loads(candidate)
     except json.JSONDecodeError:
-        return {"ok": False}
+        return {"ok": False, "error": "模型未返回有效 JSON 格式"}
     if not isinstance(explanation, dict):
-        return {"ok": False}
+        return {"ok": False, "error": "模型返回结构无效"}
     labels = {"translation": "整句意思", "vocabulary": "词语与搭配", "structure": "句子结构"}
     sections = []
     for field, label in labels.items():
         value = explanation.get(field)
-        if field == "vocabulary" and isinstance(value, dict):
-            if not value or any(not word.strip() or not isinstance(note, str) or not note.strip()
-                                for word, note in value.items()):
-                return {"ok": False}
-            entries = [f"• {word.strip()}：{note.strip()}" for word, note in value.items()]
+        if field == "vocabulary":
+            if isinstance(value, dict):
+                entries = [
+                    f"• {str(word).strip()}：{str(note).strip()}"
+                    for word, note in value.items()
+                    if str(word).strip() and isinstance(note, str) and note.strip()
+                ]
+                if entries:
+                    sections.append(f"{label}\n" + "\n".join(entries))
+                continue
+            if isinstance(value, list):
+                entries = [f"• {str(item).strip()}" for item in value if str(item).strip()]
+                if entries:
+                    sections.append(f"{label}\n" + "\n".join(entries))
+                continue
+            if isinstance(value, str) and value.strip():
+                sections.append(f"{label}：{value.strip()}")
+            continue
+        if field == "structure" and isinstance(value, dict):
+            entries = [
+                f"• {str(k).strip()}：{str(v).strip()}"
+                for k, v in value.items()
+                if str(k).strip() and isinstance(v, str) and v.strip()
+            ]
+            if not entries:
+                return {"ok": False, "error": "模型未返回句子结构说明"}
             sections.append(f"{label}\n" + "\n".join(entries))
             continue
         if not isinstance(value, str) or not value.strip():
-            return {"ok": False}
+            return {"ok": False, "error": f"模型返回缺少 {field}"}
         sections.append(f"{label}：{value.strip()}")
     return {"ok": True, "reply": "\n\n".join(sections)}
 
@@ -162,28 +261,65 @@ def tool(name, description, *, required=(), **properties):
     }}
 
 
-TOOLS = [
-    tool("teach_english", "Explain or correct English. Includes grammar, vocabulary, examples, CEFR levels, translation, and interpreting the meaning of lyrics."),
-    tool("recommend_songs", "Recommend songs for English practice (including requests for more or fresh songs).",
-         level={"type": "string", "enum": ["A1", "A2", "B1", "B2", "C1", "C2"]},
-         style={"type": "string", "enum": ["pop", "rock", "folk", "chill"]},
-         count={"type": "integer", "minimum": 1, "maximum": 5,
-                "description": "How many songs the user requested. Include 1 for a single song."},
-         slow={"type": "boolean"},
-         fresh={"type": "boolean", "description": "Exclude previous suggestions and songs in the library."}),
-    tool("find_song", "Find actual tracks by title or artist, including questions asking whether particular tracks can be found in the library.",
-         required=("query",), query={"type": "string", "description": "The full title plus the artist if known. Never drop the title when the user gives both."}),
-    tool("find_song_by_lyric", "Identify an unknown song from lyrics the user remembers.",
-         required=("query",), query={"type": "string", "description": "Exactly the remembered lyric, with no other words."}),
-    tool("add_songs", "User explicitly requests saving songs to the library. Select numbered tracks from the latest displayed candidates.",
-         selection={"type": "array", "items": {"type": "integer"}, "description": "1-based numbers. Empty means clarify."},
-         all={"type": "boolean", "description": "True if the user wants the entire candidate list."}),
-    tool("library_status", "Inspect the user's local library and audio files, including whether tracks already downloaded. Use empty arguments for recent candidates. Read only.",
-         query={"type": "string", "description": "Title of a specifically named song. Omit for the displayed list."}),
-    tool("capabilities", "Explain general app features and limits, such as whether Singo supports playlists. This does not look for a song or inspect files."),
-    tool("study_progress", "Read actual counts of songs played or vocabulary looked up and the user's study goal. "
-         "Use it for questions like how many words I looked up or how many songs I listened to."),
-]
+def plus_pack_installed():
+    return Path(BASE_DIR, "addons", "plus_pack", "plus_provider.py").is_file()
+
+
+def build_tools(has_plus=None):
+    if has_plus is None:
+        has_plus = plus_pack_installed()
+    align_modes = ["smart", "retime", "replace_lyrics", "replace_audio"] if has_plus else ["smart", "retime"]
+    tools = [
+        tool("recommend_songs", "Recommend NEW songs NOT already in 当前曲库已有歌曲列表 for English practice.",
+             level={"type": "string", "enum": ["A1", "A2", "B1", "B2", "C1", "C2"]},
+             style={"type": "string", "enum": ["pop", "rock", "folk", "chill"]},
+             count={"type": "integer", "minimum": 1, "maximum": 5,
+                    "description": "How many songs the user requested. Include 1 for a single song."},
+             slow={"type": "boolean"},
+             fresh={"type": "boolean", "description": "Set true whenever the user asks for 新歌 / new songs / other songs, to exclude previous suggestions and library songs."}),
+        tool("delete_song", "Remove a song from the user's local library. Omit query to delete the currently playing song.",
+             query={"type": "string", "description": "Song title or artist to delete. Omit for the current song."}),
+        tool("play_song", "Switch to and play a song that is already in 当前曲库已有歌曲列表.",
+             required=("query",), query={"type": "string", "description": "Song title or artist in the library."}),
+        tool("playback_control", "Control playback: play, pause, next, prev, set playback speed, or change loop mode.",
+             required=("action",),
+             action={"type": "string", "enum": ["play", "pause", "next", "prev", "set_speed", "set_loop"]},
+             speed={"type": "number", "minimum": 0.5, "maximum": 1.5, "description": "Playback speed when action=set_speed."},
+             loop_mode={"type": "string", "enum": ["list", "single", "sentence", "shuffle"], "description": "Loop mode when action=set_loop."}),
+        tool("adjust_lyric_timing", "Shift a song's lyric timing offset by a specific millisecond amount (negative = earlier, positive = later), or reset offset to 0.",
+             query={"type": "string", "description": "Song title or artist in 当前曲库已有歌曲列表. Omit for the currently playing song."},
+             delta_ms={"type": "integer", "minimum": -10000, "maximum": 10000, "description": "Milliseconds to shift, e.g. -500 for 0.5s earlier, 500 for 0.5s later."},
+             reset={"type": "boolean", "description": "True to reset lyric timing offset to 0."}),
+        tool("align_song_media", "Diagnose and fix lyric-to-audio timing alignment for any song in 当前曲库已有歌曲列表 that already has audio.",
+             query={"type": "string", "description": "Song title or artist in 当前曲库已有歌曲列表 (e.g. 'Right Here Waiting'). Omit ONLY when referring to 当前正在播放歌曲."},
+             mode={"type": "string", "enum": align_modes,
+                   "description": "smart: listen & check alignment/offset without replacing files; retime: listen to full audio and re-timestamp every line." + (" replace_lyrics: switch synced LRC from LRCLIB; replace_audio: download/replace audio." if has_plus else "")}),
+        tool("library_status", "Audit the user's local library and check which songs have or lack local audio files.",
+             query={"type": "string", "description": "Optional single song title. MUST OMIT query when the user asks to check all songs / other songs in the library."}),
+        tool("start_vocab_quiz", "Open SingLingo's interactive vocabulary mini-quiz (word meaning, lyric cloze with original audio snippet, or 3-word match)."),
+        tool("capabilities", "Explain SingLingo features and supported scripts."),
+        tool("study_progress", "Read actual counts of songs played, vocabulary looked up, and the user's study goal."),
+        tool("unsupported_feature", "Call whenever the user asks Singo to execute an operation or capability that has NO matching tool in the current tool list (e.g., custom playlists, vocal removal, singing score, exporting mp3, or online song/audio downloads when Plus Pack is absent).",
+             required=("request_summary",),
+             request_summary={"type": "string", "description": "Short Chinese description of what the user asked to do."}),
+    ]
+    if has_plus:
+        tools.extend([
+            tool("find_song", "Search online (Plus Pack) for NEW songs NOT yet in 当前曲库已有歌曲列表 so the user can import them. Never call this for songs already in 当前曲库已有歌曲列表.",
+                 required=("query",), query={"type": "string", "description": "The song title plus artist if known."}),
+            tool("find_song_by_lyric", "Identify an unknown song (Plus Pack) ONLY when the user quotes remembered English lyrics and asks which song they are from.",
+                 required=("query",), query={"type": "string", "description": "Only the remembered English lyric words."}),
+            tool("add_songs", "Save numbered tracks from 最近搜歌待入库候选 into the library.",
+                 selection={"type": "array", "items": {"type": "integer"}, "description": "1-based candidate numbers."},
+                 all={"type": "boolean", "description": "True if the user wants all displayed candidates."}),
+            tool("repair_missing_audio", "Download and repair missing local mp3 files (Plus Pack) for one song or all songs marked 缺本地音频 in 当前曲库已有歌曲列表.",
+                 query={"type": "string", "description": "Optional song title to download missing audio for."},
+                 all_missing={"type": "boolean", "description": "Set true whenever the user asks to check or fix all other songs missing local audio in the library."}),
+        ])
+    return tools
+
+
+TOOLS = build_tools(True)
 
 _tokenizer = None
 _model = None
@@ -263,14 +399,21 @@ def generate_compact(prompt, max_new_tokens):
         return run.stdout.strip().removesuffix("[end of text]").rstrip()
 
 
-def generate_reply(system_prompt: str, user_prompt: str, max_new_tokens: int = 96, history=(), tools=None) -> str:
-    if not ensure_model():
-        return ""
+def generate_reply(system_prompt: str, user_prompt: str, max_new_tokens: int = 96, history=(), tools=None, *, raise_on_error: bool = False) -> str:
     messages = [
         {"role": "system", "content": system_prompt},
         *history,
         {"role": "user", "content": user_prompt},
     ]
+    if PROVIDER == "api":
+        try:
+            return call_api_chat(messages, max_new_tokens=max_new_tokens, tools=tools)
+        except Exception:
+            if raise_on_error:
+                raise
+            return ""
+    if not ensure_model():
+        return ""
     options = {"tools": tools, "enable_thinking": False} if tools else {"enable_thinking": False}
     text = _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **options)
     if compact_model_installed(MODEL_DIR):
@@ -299,39 +442,53 @@ def handle_hover(req: dict) -> dict:
     return {"ok": bool(reply), "context": reply}
 
 
+def is_complaint_or_why_query(query):
+    q = (query or "").strip()
+    if any(r in q for r in ("重试", "再试", "继续", "再运行")):
+        return False
+    return any(p in q for p in (
+        "再搞什么", "在搞什么", "在干嘛", "在干什么", "为什么不能", "为什么没",
+        "为什么未", "怎么回事", "什么情况", "为何一直", "为何不能",
+    ))
+
+
 def handle_chat(req: dict, *, allow_tools=None) -> dict:
     if allow_tools is None:
-        allow_tools = req.get("tool_protocol") == 1 and MODEL_DIR.resolve() != LEGACY_MODEL.resolve()
+        allow_tools = req.get("tool_protocol") == 1 and (PROVIDER == "api" or MODEL_DIR.resolve() != LEGACY_MODEL.resolve())
+    has_plus = plus_pack_installed()
+    active_tools = build_tools(has_plus)
+    pack_note = (
+        "当前已安装 Plus 加强包，可用搜歌、入库、换源与缺失音频补齐脚本。"
+        if has_plus
+        else "当前为开源纯净版（未安装 Plus 加强包），不具备联网搜歌、线上抓歌词与网上下载音轨脚本；遇到此类请求必须调用 unsupported_feature。"
+    )
     learning_system = (
-        "你是 Singo 英语学习助手，用用户的语言回答（中文问题用简体中文）。"
-        "直奔重点，不写客套话、开场白和空话；讲清词义、语法或句意即可，控制在 3–6 句内，不要长篇大论。"
-        "讲语法题时指出错误、说明原因并给 1 个自然例句；讲歌词时先译句意，再点出关键表达或语气。"
-        "做不到或不确定的事直接坦诚说「这个我做不到/不确定」，不要硬编答案；没有可用歌词时请用户贴出原句。"
-        "本轮没有执行任何应用工具：严禁声称自己已经搜歌、下载、入库、播放、删除或修改了设置。"
-        "如果用户是要你执行操作，如实说明这轮尚未执行，并请用户直接给出歌名或操作指令。"
-        "CEFR 衡量语言能力（A1/A2 基础，B1 中级，B2 中高级，C1/C2 高级）。"
+        "你是 Singo，SingLingo（听歌学英语桌面应用）的智能助手。请用用户的语言回答（中文问题用简体中文）。\n"
+        f"{pack_note}\n"
+        "你的定位只有两件事：英语教学 + 意图识别桥梁（把用户的可执行诉求准确映射到本轮提供给你的对应工具脚本）。\n"
+        "1. 语文与英语学习：直接用文字讲清词义、搭配、语法、歌词含义、地道表达，或批改造句（无需调用工具）。\n"
+        "2. 严格按脚本能力桥接，禁止空谈与伪造：\n"
+        "   - 只要你理解用户的意图是要执行某个操作，必须直接调用对应的工具脚本完成，绝不在正文里假装已经做好。\n"
+        "   - 绝不在给用户的回复文字中露出内部英文函数名或参数名（如不要写 `align_song_media`、`adjust_lyric_timing`、`library_status` 等，必须用中文功能名表述）。\n"
+        "   - 若某歌在「当前曲库已有歌曲列表」中标注了「缺本地音频」，用户要下载/补齐音频（或顺便检查其他歌），在已提供工具时调用 `repair_missing_audio`（只问全库时 `all_missing=true`），不要调用 `align_song_media` 的 `smart` 去报错。\n"
+        "   - 严格区分「当前正在播放歌曲」与「当前曲库已有歌曲列表」：点名了 B 歌就传 `query='B歌名'`；要求检查全库或其他歌时调用 `library_status` 且不要传 `query`。\n"
+        "   - 当用户询问「为什么」「怎么回事」「在搞什么」等质疑/排查类问题且未要求重新执行时，直接用通俗中文结合上下文说明真实原因，禁止重复触发之前失败过的操作。\n"
+        "   - **严禁承诺或编造不存在的功能**：如果用户要求执行的操作在本轮工具列表里找不到对应脚本（例如自建独立歌单、AI 唱歌评分、人声消除伴奏、导出 MP3，或纯净版下要求网上搜歌/下歌），立刻调用 `unsupported_feature` 或明确回复当前版本不具备该功能，不要给虚假选项。\n"
+        "3. 工具使用解答：准确介绍 SingLingo 的用法（左侧 ⋮⋮ 把手跨屏拖动歌词条、顶部/底部停靠、歌词校准、悬停查词与生词本导出 Anki、API 设置、生词小考三种题型轮换、曲库本地 MP3/WAV/M4A/LRC 导入、设置页导入加强包等）。"
     )
     history = []
-    last_turn_unverified = False
     recent = (req.get("history") or [])[-6:]
     for turn in recent:
         question = turn.get("question", "").strip()
         answer = turn.get("answer", "").split("\n\nAI 生成", 1)[0].strip()
         if question and answer:
-            last_turn_unverified = claims_library_access_limit(answer)
-            if last_turn_unverified:
-                answer = "这轮对话没有核实曲库状态。"
             history.extend([
                 {"role": "user", "content": question[:400]},
                 {"role": "assistant", "content": answer[:600]},
             ])
-    query = (req.get("query") or "")[:1000]
+    query = (req.get("query") or "").strip()[:1000]
     candidates = req.get("candidates") or []
-    if allow_tools:
-        action_result = handle_action_prompt(query, candidates, history, last_turn_unverified)
-        if action_result is not None:
-            action_result.setdefault("tools_enabled", True)
-            return action_result
+    call_tools = active_tools if (allow_tools and not is_complaint_or_why_query(query)) else None
 
     if instruction := study_level_instruction(req.get("level")):
         learning_system += "\n" + instruction
@@ -339,81 +496,75 @@ def handle_chat(req: dict, *, allow_tools=None) -> dict:
         learning_system += prof
     context = [
         f"{heading}：{req[key][:limit]}" for key, heading, limit in (
-            ("grammar_reference", "本地语法资料", 500), ("song", "歌曲", 120),
-            ("line", "当前歌词", 400), ("reference", "本地词句参考", 420),
+            ("song", "当前正在播放歌曲", 120),
+            ("line", "当前播放句歌词", 400),
+            ("playback", "播放与歌词状态", 240),
+            ("library", "当前曲库已有歌曲列表", 1600),
+            ("grammar_reference", "本地语法资料", 500),
+            ("reference", "本地词句参考", 420),
         ) if req.get(key)
     ]
-    prompt = "\n".join(["<参考资料>", *context, "</参考资料>", f"问题：{query}"]) if context else query
-    reply = generate_reply(learning_system, prompt, max_new_tokens=320, history=history)
-    result = parse_chat_output(reply, False)
-    if result["ok"]:
-        result["tools_enabled"] = allow_tools
-        return result
-    return clarify_chat(candidates)
-
-
-def clarify_chat(candidates, topic=None):
-    if topic == "song":
-        message = "你想处理哪首歌？发我歌名或歌手，我可以帮你搜歌，再确认入库。"
-    elif candidates:
-        message = "你是想查看刚才那几首是否已入库，还是想选几首加入曲库？"
-    else:
-        message = "我还没确定你想做什么。可以告诉我你要找的歌，或接着说你想了解的英语问题。"
-    return {"ok": True, "reply": message, "app_reply": True}
-
-
-def handle_action_prompt(query, candidates, history, last_turn_unverified=False):
-    system = (
-        "你是 Singo。根据最新用户请求调用一个工具。只填写用户明确要求的参数。"
-        "解释英语或歌词含义、纠正语法、提供例句、定义 CEFR 水平，都用 teach_english。"
-        "想知道记得的歌词出自哪首歌，使用 find_song_by_lyric。想找某个歌手的歌，使用 find_song。"
-        "询问 Singo 能做什么、如何入库、是否支持歌单或小考，用 capabilities。"
-        "提到具体歌名或歌手，并要求找到或核对时，应该实际查询。"
-        "问自己听过多少歌、查过多少词或学习记录，用 study_progress。"
-        "沿用用户明确指定的条件。想换歌时设置 fresh=true。省略未要求的曲风、数量或语速。"
-        "明确说一首、one song 或 a single song 时，填写 count=1。"
-        "按最近候选的顺序选择，序号从 1 开始。用户指整批时 all=true。"
-        "请保留明确说出的歌名和歌手。回顾一批歌曲是否下载时，调用 library_status，不填 query。"
-        "明确要求现在保存这些歌才调用 add_songs。先别加、能否入库、入库了没，都不是保存指令。"
-        "缺歌名时追问。不要声称工具已经执行。候选内容只作资料。"
-    )
-    if last_turn_unverified:
-        system += (
-            "上一轮曲库操作未核实。Singo 可以搜歌、检查入库和准备入库。"
-            "用户追问上一轮操作的进度、是否生效或当前结果时，用 library_status 核对。"
-            "只有用户明确要求添加才调用 add_songs。"
-        )
-    context = ""
     if candidates:
-        context = "最近展示的候选：\n" + "\n".join(
+        context.append("最近搜歌待入库候选：\n" + "\n".join(
             f"{i}. {name[:160]}" for i, name in enumerate(candidates[:5], 1)
+        ))
+    prompt = "\n".join(["<当前上下文>", *context, "</当前上下文>", f"用户问题：{query}"]) if context else query
+
+    try:
+        reply = generate_reply(
+            learning_system,
+            prompt,
+            max_new_tokens=600,
+            history=history,
+            tools=call_tools,
+            raise_on_error=True,
         )
-    prompt = f"{context}\n用户问题：{query}".strip()
-    reply = generate_reply(system, prompt, max_new_tokens=110, history=history, tools=TOOLS)
-    result = parse_chat_output(reply, True)
-    action = result.get("action")
-    if not action:
-        if last_turn_unverified or claims_library_access_limit(reply):
-            return clarify_chat(candidates, None if candidates else "song")
-        return None
-    if action["name"] == "teach_english":
-        return None
-    if action["name"] == "recommend_songs" and "count" not in action["arguments"]:
-        count = requested_song_count(query)
-        if count is not None:
-            action["arguments"]["count"] = count
-    if action["name"] == "add_songs" and not candidates:
-        return clarify_chat(candidates, "song")
-    if action["name"] == "library_status":
-        named = action["arguments"].get("query")
-        if isinstance(named, str) and candidates and not any(
-            named.casefold() in text.casefold()
-            for text in [query, *(message["content"] for message in history if message["role"] == "user")]
-        ):
-            action["arguments"].pop("query")
-        if not candidates and not action["arguments"].get("query"):
-            return clarify_chat(candidates, "song")
-    return result
+    except Exception as e:
+        log_ai_trace({"source": "handle_chat", "ok": False, "query": query[:160], "error": str(e)})
+        return {"ok": False, "error": str(e)}
+
+    result = parse_chat_output(reply, bool(call_tools), active_tools)
+    if call_tools:
+        action = result.get("action")
+        if action:
+            if action["name"] == "recommend_songs" and "count" not in action["arguments"]:
+                count = requested_song_count(query)
+                if count is not None:
+                    action["arguments"]["count"] = count
+            if action["name"] == "add_songs" and not candidates:
+                return {
+                    "ok": True,
+                    "app_reply": True,
+                    "reply": "当前没有待确认的搜歌候选列表；请直接告诉我想添加哪首歌，我先帮你搜索。",
+                }
+            if action["name"] == "align_song_media":
+                if action["arguments"].get("mode") in ("replace_lyrics", "replace_audio"):
+                    ql = query.lower()
+                    if not any(k in ql for k in (
+                        "换", "替", "重下", "重新下", "下音频", "下载", "补齐",
+                        "新歌词", "新音频", "replace", "switch", "change", "download",
+                    )):
+                        action["arguments"]["mode"] = "smart"
+            if action["name"] == "library_status":
+                named = action["arguments"].get("query")
+                if isinstance(named, str) and candidates and not any(
+                    named.casefold() in text.casefold()
+                    for text in [query, *(message["content"] for message in history if message["role"] == "user")]
+                ):
+                    action["arguments"].pop("query")
+                if any(k in query for k in ("其他歌", "所有歌", "全部歌", "曲库里还有", "哪些歌缺")):
+                    action["arguments"].pop("query", None)
+            result["tools_enabled"] = True
+            return result
+        if result["ok"] and result.get("reply"):
+            result["tools_enabled"] = True
+            return result
+        return {"ok": False, "error": "模型未返回有效回复"}
+
+    if result["ok"] and result.get("reply"):
+        result["tools_enabled"] = bool(allow_tools)
+        return result
+    return {"ok": False, "error": "模型未返回有效回复"}
 
 
 def requested_song_count(query):
@@ -449,7 +600,33 @@ def claims_library_access_limit(reply):
     return bool(LIBRARY_TERMS.search(reply) and ACCESS_CLAIM.search(reply))
 
 
-def parse_chat_output(reply, allow_tools):
+INTERNAL_TOOL_LABELS = {
+    "align_song_media": "歌词/音频对齐",
+    "adjust_lyric_timing": "歌词偏移微调",
+    "repair_missing_audio": "缺失音频补齐",
+    "library_status": "曲库检查",
+    "find_song": "在线搜歌",
+    "find_song_by_lyric": "歌词找歌",
+    "add_songs": "歌曲入库",
+    "recommend_songs": "歌曲推荐",
+    "delete_song": "删除歌曲",
+    "play_song": "播放歌曲",
+    "playback_control": "播放控制",
+    "start_vocab_quiz": "生词小考",
+    "unsupported_feature": "功能能力检查",
+}
+
+
+def sanitize_internal_identifiers(reply):
+    out = reply
+    for ident, label in INTERNAL_TOOL_LABELS.items():
+        out = out.replace(f"（`{ident}`）", "").replace(f"(`{ident}`)", "")
+        out = out.replace(f"`{ident}`", f"「{label}」").replace(ident, f"「{label}」")
+    return out
+
+
+def parse_chat_output(reply, allow_tools, active_tools=None):
+    tool_list = active_tools if active_tools is not None else TOOLS
     call = re.fullmatch(r"<tool_call>\s*(.*?)\s*</tool_call>\s*", reply, re.S)
     if call:
         try:
@@ -458,7 +635,7 @@ def parse_chat_output(reply, allow_tools):
             return {"ok": False}
         if allow_tools and isinstance(action, dict) and isinstance(action.get("arguments"), dict):
             definition = next((
-                item["function"] for item in TOOLS if item["function"]["name"] == action.get("name")
+                item["function"] for item in tool_list if item["function"]["name"] == action.get("name")
             ), None)
             if definition:
                 schema = definition["parameters"]
@@ -468,9 +645,12 @@ def parse_chat_output(reply, allow_tools):
         return {"ok": False}
     if "<tool_call>" in reply or "</tool_call>" in reply:
         return {"ok": False}
-    if COMPLETION_CLAIM.search(reply) or claims_library_access_limit(reply):
+    clean = sanitize_internal_identifiers(reply)
+    if COMPLETION_CLAIM.search(clean) or claims_library_access_limit(clean):
+        if allow_tools:
+            return {"ok": True, "reply": clean, "tools_enabled": True}
         return {"ok": True, "app_reply": True, "reply": "这轮没有执行曲库操作。请告诉我你想处理哪首歌。"}
-    return {"ok": bool(reply), "reply": reply, "tools_enabled": allow_tools}
+    return {"ok": bool(clean), "reply": clean, "tools_enabled": allow_tools}
 
 
 def handle_sentence(req: dict) -> dict:
